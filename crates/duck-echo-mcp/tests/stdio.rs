@@ -107,6 +107,7 @@ fn started(root: &Path) -> Session {
     assert!(instructions.contains("preset:NAME"));
     // The instructions point an agent at the guide before anything else.
     assert!(instructions.contains("Call get_guide first"));
+    assert!(instructions.contains("expected_revision"));
     s.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     s
 }
@@ -176,6 +177,7 @@ fn create_edit_render_analyze_loop() {
     );
     assert!(!err, "{created}");
     assert_eq!(created["path"], "sfx/coin.toml");
+    assert!(created["revision"].is_string());
     let (again, err) = s.call(
         "create",
         json!({"path": "sfx/coin.toml", "recipe": coin["recipe"]}),
@@ -244,6 +246,83 @@ fn create_edit_render_analyze_loop() {
         "{}",
         inline["summary"]
     );
+}
+
+#[test]
+fn guarded_undo_uses_the_revision_returned_by_create_and_edit_after_restart() {
+    let root = fresh_root("mcp_guarded_undo");
+    let read = || std::fs::read_to_string(root.join("coin.toml")).unwrap();
+    let mut s = started(&root);
+    let tools = s.request("tools/list", json!({}));
+    let undo = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "edit_undo")
+        .unwrap();
+    let schema = &undo["inputSchema"];
+    assert_eq!(schema["properties"]["expected_revision"]["type"], "string");
+    assert!(undo["description"]
+        .as_str()
+        .unwrap()
+        .contains("expected_revision"));
+
+    let (made, err) = s.call(
+        "create",
+        json!({"path": "coin.toml", "from": "preset:coin"}),
+    );
+    assert!(!err && made["revision"].is_string(), "{made}");
+    let original = read();
+    let op = json!({"path": "layers[0].pitch.start", "value": "C6"});
+    let (preview, err) = s.call(
+        "edit",
+        json!({"path": "coin.toml", "ops": [op], "write": false}),
+    );
+    assert!(!err && preview.get("revision").is_none(), "{preview}");
+    assert_eq!(read(), original);
+    let args = json!({"path": "coin.toml", "ops": [op]});
+    let (edited, err) = s.call("edit", args.clone());
+    assert!(!err && edited["revision"].is_string(), "{edited}");
+    assert_ne!(edited["revision"], made["revision"]);
+    let changed = read();
+    assert_ne!(changed, original);
+    let (same, err) = s.call("edit", args);
+    assert!(!err && same.get("revision").is_none(), "{same}");
+    drop(s);
+
+    let mut s = started(&root);
+    let (history, err) = s.call("edit_history", json!({}));
+    assert!(!err);
+    assert_eq!(history["steps"][0]["revision"], edited["revision"]);
+    assert_eq!(history["steps"][1]["revision"], made["revision"]);
+    for invalid in [Value::Null, json!(2), json!("")] {
+        let (bad, err) = s.call("edit_undo", json!({"expected_revision": invalid}));
+        assert!(err, "{bad}");
+        assert_eq!(bad["errors"][0]["path"], "arguments.expected_revision");
+    }
+    let (stale, err) = s.call("edit_undo", json!({"expected_revision": made["revision"]}));
+    assert!(err, "{stale}");
+    assert_eq!(stale["errors"][0]["code"], "conflict");
+    assert_eq!(stale["errors"][0]["path"], "arguments.expected_revision");
+    let (stale, err) = s.call(
+        "file_set_text",
+        json!({"file": "coin.toml", "expected_text": original, "text": original}),
+    );
+    assert!(err, "{stale}");
+    assert_eq!(stale["errors"][0]["code"], "conflict");
+    assert_eq!(stale["errors"][0]["path"], "arguments.expected_text");
+    assert_eq!(s.call("edit_history", json!({})), (history, false));
+    assert_eq!(read(), changed);
+
+    let (undone, err) = s.call(
+        "edit_undo",
+        json!({"expected_revision": edited["revision"]}),
+    );
+    assert!(!err, "{undone}");
+    assert_eq!(read(), original);
+    let (redone, err) = s.call("edit_redo", json!({}));
+    assert!(!err, "{redone}");
+    assert_eq!(read(), changed);
 }
 
 #[test]

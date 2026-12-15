@@ -136,6 +136,10 @@ fn the_cli_and_the_mcp_server_never_lose_a_change() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("start duck-echo");
+    // Either reply stream can fill a Windows pipe. Drain the CLI while
+    // reading each server reply before sending the next request.
+    let cli = std::thread::spawn(move || cli.wait_with_output().unwrap());
+    let mut mcp_results = Vec::new();
     for i in 0..EACH {
         send(
             json!({"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {
@@ -143,14 +147,13 @@ fn the_cli_and_the_mcp_server_never_lose_a_change() {
                 "arguments": {"file": "busy.toml", "layer": layer(format!("mcp{i}"))}
             }}),
         );
-    }
-    for _ in 0..EACH {
         line.clear();
         from_server.read_line(&mut line).unwrap();
         let reply: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(reply["result"]["isError"], false, "{reply}");
+        mcp_results.push(reply["result"]["structuredContent"].clone());
     }
-    let cli = cli.wait_with_output().unwrap();
+    let cli = cli.join().unwrap();
     assert!(
         cli.status.success(),
         "{}\n{}",
@@ -159,6 +162,8 @@ fn the_cli_and_the_mcp_server_never_lose_a_change() {
     );
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(reader.join().unwrap() > 0);
+    let cli_reply: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    let mut cli_results = cli_reply["results"].as_array().unwrap().iter().rev();
 
     // Every change is there.
     let names = layer_names(&file);
@@ -219,19 +224,76 @@ fn the_cli_and_the_mcp_server_never_lose_a_change() {
     let by_person = steps.iter().filter(|s| s["by"] == "person").count();
     let by_agent = steps.iter().filter(|s| s["by"] == "agent").count();
     assert_eq!((by_person, by_agent), (EACH, EACH));
-    for i in 0..2 * EACH {
+    // History runs newest first. Match every reply to its own edit, even
+    // when another program made the next change before the reply arrived.
+    let mut mcp_results = mcp_results.iter().rev();
+    let mut seen = std::collections::HashSet::new();
+    for (i, step) in steps.iter().enumerate() {
+        let done = if step["by"] == "person" {
+            cli_results.next().unwrap()
+        } else {
+            mcp_results.next().unwrap()
+        };
+        assert_eq!(done["step"], step["step"]);
+        assert_eq!(done["revision"], step["revision"]);
+        assert!(seen.insert(done["revision"].as_str().unwrap()));
         let r = call(
             &mut send,
             &mut from_server,
             1001 + i,
             "edit_undo",
-            json!({}),
+            json!({"expected_revision": done["revision"]}),
         );
         assert_eq!(r["isError"], false, "{r}");
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), start);
     let r = call(&mut send, &mut from_server, 2000, "edit_undo", json!({}));
     assert_eq!(r["isError"], true, "{r}");
+
+    // Race a guarded Undo against a person's volume change. Either order
+    // is safe. Only the pitch depends on which program got the lock first.
+    let pitch = call(
+        &mut send,
+        &mut from_server,
+        2001,
+        "sound_set",
+        json!({"file":"busy.toml", "path":"layers[0].pitch.start", "value":"C6"}),
+    );
+    assert_eq!(pitch["isError"], false, "{pitch}");
+    let person = Command::new(cli_binary())
+        .args([
+            "do",
+            "sound_set",
+            r#"{"file":"busy.toml","path":"layers[0].volume","value":0.6}"#,
+            "--root",
+        ])
+        .arg(&root)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let undo = call(
+        &mut send,
+        &mut from_server,
+        2002,
+        "edit_undo",
+        json!({"expected_revision":pitch["structuredContent"]["revision"]}),
+    );
+    let volume = person.wait_with_output().unwrap();
+    assert!(volume.status.success(), "{volume:?}");
+    let volume: Value = serde_json::from_slice(&volume.stdout).unwrap();
+    let history = call(&mut send, &mut from_server, 2003, "edit_history", json!({}));
+    let newest = &history["structuredContent"]["steps"][0];
+    assert_eq!(newest["by"], "person");
+    assert_eq!(newest["revision"], volume["revision"]);
+    let doc: toml::Value = toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let layer = &doc["layers"][0];
+    assert_eq!(layer["volume"].as_float(), Some(0.6));
+    if undo["isError"].as_bool().unwrap() {
+        assert_eq!(undo["structuredContent"]["errors"][0]["code"], "conflict");
+        assert_eq!(layer["pitch"]["start"].as_str(), Some("C6"));
+    } else {
+        assert!(layer.get("pitch").is_none());
+    }
 
     // Closing its input ends the server.
     drop(to_server);

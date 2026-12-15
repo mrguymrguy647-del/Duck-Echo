@@ -227,7 +227,7 @@ impl StudioApp {
         let mut export = None;
         let mut variants = false;
         let mut send_choice = None;
-        let mut undo_visit = false;
+        let mut undo_visit = None;
         let mut conflict: Option<bool> = None;
         let playing_here = self.playing.as_deref() == Some(key_of(&editor.rel).as_str());
 
@@ -311,7 +311,7 @@ impl StudioApp {
             }
             if let Some(visit) = editor.visit.as_ref().filter(|v| v.shows(now)) {
                 if together::note(ui, visit) {
-                    undo_visit = true;
+                    undo_visit = editor.visit.take();
                 }
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(200));
@@ -465,11 +465,8 @@ impl StudioApp {
                 editor.use_theirs(root);
             }
         }
-        if undo_visit {
-            if let Some(editor) = &mut self.editor {
-                editor.visit = None;
-            }
-            self.undo();
+        if let Some(visit) = undo_visit {
+            self.undo_visit(&visit.revision);
         }
         if back {
             self.close_editor();

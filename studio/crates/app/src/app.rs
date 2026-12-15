@@ -436,6 +436,13 @@ impl StudioApp {
                     if ui.button("Stop").clicked() {
                         self.stop();
                     }
+                    // A loop can play indefinitely while someone edits.
+                    // Keep a refused Undo visible beside the player.
+                    if self.note_is_problem
+                        && let Some(note) = &self.note
+                    {
+                        ui.label(RichText::new(note).color(theme::LOOK));
+                    }
                 } else if let Some(note) = &self.note {
                     let text = RichText::new(note);
                     ui.label(if self.note_is_problem {

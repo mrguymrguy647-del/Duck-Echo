@@ -291,6 +291,15 @@ impl Editor {
                 .is_some_and(|d| d.saved.as_ref().map(|s| &s.0) != Some(&d.value))
     }
 
+    /// Reloading or undoing someone else's edit must leave a draft
+    /// alone, even after its save timer stopped on a typing mistake.
+    pub(crate) fn has_local_edits(&self) -> bool {
+        self.typed_at.is_some()
+            || self.drag.is_some()
+            || self.conflict.is_some()
+            || self.text != self.saved
+    }
+
     /// Check the text: its problems, and (if it works) its document and a
     /// new render. `render` is false when the text is the one just
     /// rendered.
@@ -389,29 +398,32 @@ impl Editor {
         if self.text == self.saved || self.conflict.is_some() {
             return Ok(());
         }
-        // Saving the whole text over a file someone else changed meanwhile
-        // would quietly undo their change. Ask first.
-        if let Ok(disk) = read(root, &self.rel)
-            && disk != self.saved
-        {
+        // Only replace the exact text the person started from. The
+        // command checks again if another writer saved while we waited.
+        if let Err(why) = self.run(
+            root,
+            "file_set_text",
+            json!({"file": self.rel, "text": self.text, "expected_text": self.saved}),
+            None,
+        ) {
+            let Ok(disk) = read(root, &self.rel) else {
+                return Err(why);
+            };
+            if disk == self.saved {
+                return Err(why);
+            }
             self.conflict = Some(disk);
             if let Some(visit) = self.watch.changed(root, &self.rel, Instant::now()) {
                 self.visit = Some(visit);
             }
+            self.read_history(root);
             return Err(
                 "The file changed while you typed (an AI assistant or another program). \
                  Choose Keep mine or Use theirs."
                     .into(),
             );
         }
-        let text = self.text.clone();
-        self.run(
-            root,
-            "file_set_text",
-            json!({"file": self.rel, "text": text}),
-            None,
-        )?;
-        self.saved = text;
+        self.saved.clone_from(&self.text);
         self.read_history(root);
         Ok(())
     }
@@ -574,11 +586,7 @@ impl Editor {
         match read(root, &self.rel) {
             Ok(text) => {
                 self.gone = false;
-                if text != self.saved
-                    && self.typed_at.is_none()
-                    && self.drag.is_none()
-                    && self.conflict.is_none()
-                {
+                if text != self.saved && !self.has_local_edits() {
                     self.saved = text.clone();
                     self.text = text;
                     self.check_text(true);
@@ -633,23 +641,24 @@ impl Editor {
         }
     }
 
-    /// Before an Undo or Redo: save what waits. If the typed text has a
-    /// mistake, Undo takes the typing back instead: returns true then.
+    /// Save what waits before global Undo or Redo. Return true to stop
+    /// if a save failed or Undo took back an unsaved typing mistake.
     pub fn before_undo(&mut self, root: &Root, now: Instant) -> bool {
         if self.conflict.is_some() {
             // Keep mine or Use theirs first; Undo would only confuse it.
             return true;
         }
-        let _ = self.release(root, now);
+        if self.release(root, now).is_err() {
+            return true;
+        }
         if self.typed_at.is_some() || self.text != self.saved {
             if self.works() {
-                let _ = self.save_typing(root);
-            } else {
-                self.text = self.saved.clone();
-                self.typed_at = None;
-                self.check_text(true);
-                return true;
+                return self.save_typing(root).is_err();
             }
+            self.text = self.saved.clone();
+            self.typed_at = None;
+            self.check_text(true);
+            return true;
         }
         false
     }

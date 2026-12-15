@@ -210,7 +210,8 @@ enum Command {
     /// Run one command, such as
     /// `duck-echo do sound_set '{"file": "coin.toml", "path": "layers[0].volume", "value": 0.6}'`.
     /// Prints the result as JSON. The change is one step of the project's
-    /// Undo history.
+    /// Undo history. To undo that change only, pass its returned `revision`
+    /// as `expected_revision` to `edit_undo`.
     Do {
         /// The command's name (`duck-echo commands` lists them).
         name: String,

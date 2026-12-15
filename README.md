@@ -159,7 +159,7 @@ to keep their level in mono.
 | `duck-echo guide [topic]` | The agent guide, or a reference page: `recipe_spec`, `song_spec`, `analysis`, `instruments`, `presets`. Built into the program. |
 | `duck-echo schema [song\|set]` | The JSON Schema for recipes, songs or sound sets, with descriptions and defaults. |
 | `duck-echo commands [--json]` | The named commands: make, copy, rename and delete files, set a field, add a layer, effect, track or note, place a pattern, undo and redo, export variants (`sound_variants`), check a set (`set_check`) and a mix (`mix_check`). The Studio's buttons and the MCP server use the same ones. |
-| `duck-echo do <command> ['{json}'] [--root DIR] [--by person\|agent]` | Run one command, such as `duck-echo do sound_set '{"file": "coin.toml", "path": "layers[0].volume", "value": 0.6}'`, then `duck-echo do edit_undo` to take it back. Prints JSON. |
+| `duck-echo do <command> ['{json}'] [--root DIR] [--by person\|agent]` | Run one command, such as `duck-echo do sound_set '{"file": "coin.toml", "path": "layers[0].volume", "value": 0.6}'`. Keep the `revision` in the JSON reply for Undo. |
 | `duck-echo run <script.json> [--root DIR] [--by person\|agent]` | Run a list of commands from a JSON file, in order; the first failure stops it. |
 
 `validate`, `render`, `analyze` and `compare` also take a song (a document
@@ -171,14 +171,18 @@ written note and reports any that is missing, quiet or at the wrong pitch
 (`note_check`; `--notes` lists every note), and for a loop whether the end
 joins the start cleanly (`loop_seam`).
 
-Every change a command makes is one step of the project's **shared Undo
-history**, kept in the project's `.duck-echo/history` folder. A person
-(in the Studio or with `duck-echo do`) and an agent (through the MCP
-server) can work on the same files at the same moment: no change is ever
-lost, and either can undo the other's steps. `duck-echo do edit_history`
-lists the steps and who made them. If a file is changed by another program
-(a text editor), that change becomes a step of its own and Undo never
-overwrites it.
+Studio, the CLI and MCP share one **Undo history** in the project's
+`.duck-echo/history` folder. Ctrl+Z and `duck-echo do edit_undo` undo
+the newest project step, whoever made it. `duck-echo do edit_history`
+lists the steps and who made them.
+
+**To undo a particular change**, copy its `revision` from the original
+reply into `duck-echo do edit_undo '{"expected_revision":"<revision>"}'`.
+The Undo button on a Studio notification does this for you. If someone
+saved another change, even in a different file, Undo reports a `conflict`
+and leaves both edits and Redo alone. Review History before deciding
+what to do next. If a text editor changed a file Undo would overwrite,
+Duck Echo records the outside change and stops.
 
 Recipes and songs are TOML on disk and JSON in tool calls; both are the same schema.
 Anywhere a recipe is expected, `preset:NAME` names a built-in preset, for

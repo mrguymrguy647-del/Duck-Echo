@@ -485,8 +485,8 @@ a song works too: the tools tell the two apart by looking inside.
 | `get_instrument` | `name` | The listing entry plus `recipe` (a JSON object) and `toml` (its source with comments). A kit is an error that names its pieces. |
 | `list_files` | optional `path` (a folder), `recursive` (default true) | `{folder, entries: [{path, kind, bytes, seconds}], truncated}`. Kinds: `folder`, `recipe`, `audio`, `image`, `link`, `other`; `seconds` for WAV files. Hidden files are skipped, links are not followed, at most 500 entries. |
 | `validate` | recipe | The `Report`. An invalid recipe is a normal answer here, not a tool error. |
-| `create` | `path`, and `recipe` or `from`, optional `overwrite` | `{ok, path, kind, warnings}` (`kind` is `recipe` or `song`; with `from`, also `from`). Validates first; writes TOML or JSON by extension; refuses to replace a file unless `overwrite` is true. `from` (`preset:NAME`, `instrument:NAME` or a file) runs the `file_copy_from` command: the copy is named after its file, its description says what it was copied from, and a TOML copy keeps its comments. One Undo step either way. |
-| `edit` | recipe, `ops`, optional `write` | `{ok, recipe, warnings, written, path}`. Each op is `{path, value}` or `{path, remove: true}`, with paths as in error messages; an index equal to the length appends. Edits apply to the document as written (defaults stay implicit), and a file is rewritten only when the result is valid. Comments are not kept. |
+| `create` | `path`, and `recipe` or `from`, optional `overwrite` | `{ok, path, kind, warnings}` (`kind` is `recipe` or `song`; with `from`, also `from`). Validates first; writes TOML or JSON by extension; refuses to replace a file unless `overwrite` is true. `from` (`preset:NAME`, `instrument:NAME` or a file) runs the `file_copy_from` command: the copy is named after its file, its description says what it was copied from, and a TOML copy keeps its comments. Returns a `revision` when the file changes. |
+| `edit` | recipe, `ops`, optional `write` | `{ok, recipe, warnings, written, path}`. Each op is `{path, value}` or `{path, remove: true}`, with paths as in error messages; an index equal to the length appends. Edits apply to the document as written (defaults stay implicit), and a file is rewritten only when the result is valid. TOML comments are preserved when possible. A changed file returns a `revision`. |
 | `render` | recipe, `output`, optional `seed`, `format`, extras | Same as `duck-echo render --json`: `{ok, output, seed, warnings, analysis, asset, asset_file}`, plus `heard_layers`, `layers` and `picture` when asked. `warnings` adds a render warning when `normalize_lufs` hit the peak ceiling. A song adds `song` (`tempo`, `beats_per_bar`, `bars`, `loop`, `song_frames`, `seconds_per_bar`, `tracks`, `notes`), `heard_tracks` and `tracks` when asked, for a loop `loop_seam` (`seam_step`, `largest_step`, `clean`), and with `per_track` or `notes` the `note_check`. Every render also writes `<output>.json` (`asset::AssetInfo`: length, loudness, peak, leading silence, `hit_seconds`, `loops`, `recipe_hash` as the SHA-256 of the document's JSON data), and the Studio's Export does the same. |
 | `analyze` | `path` (WAV, recipe or preset) or `recipe`, extras, `ear` | The `Analysis` (see `ANALYSIS.md`), plus `warnings` (recipes only, when there are any), `heard_layers`, `layers` and `picture` when asked. For a song also `song`, `loop_seam` and always `note_check` (the notes written next to the notes heard; `notes: true` lists every note). With `expect`, its lines checked. With `ear: true`, the Duck Ear's `ear` section (see "Duck Ear bridge"). |
 | `compare` | `a`, `b`: each a path or a recipe object | The `Comparison`. |
@@ -577,7 +577,7 @@ uses it:
 * the MCP server makes one tool per entry, same name, same arguments;
 * the CLI has `duck-echo commands`, `duck-echo do NAME '{json}'` and
   `duck-echo run script.json` (a JSON list of commands);
-* the Studio's buttons will build the same `Command` values.
+* the Studio's buttons build the same `Command` values.
 
 Names use `_`, not `.`, because Claude's tool names must match
 `^[a-zA-Z0-9_-]{1,128}$`. File commands (`file_new_sound`,
@@ -608,11 +608,42 @@ join one step (a slider drag). The newest 500 steps are kept. A deleted
 file is also copied to `.duck-echo/recycle/`. The step's time is only
 metadata: nothing rendered reads it.
 
-**No change is ever lost** (`project.rs`). A change works out its new
-text without holding anything, then takes the project lock
-(`.duck-echo/lock`, created with "fail if it exists"; a lock older than
-10 seconds was left by a crash and is removed), reads the files again and
-writes only if each still holds exactly the text it read. If another
+**Guarded Undo.** A successful edit returns its own opaque `revision`,
+including the MCP `create` and `edit` tools when they write a change.
+A no-op or a preview has no revision. The reply comes from the write,
+since reading the newest step afterwards could identify someone else's
+edit. Both lists in `edit_history` include revisions. Undo and Redo
+return the revision of the step they moved.
+
+Each new step stores a fresh 128-bit ID. Merging a slider save into the
+same step replaces its revision. A step number can be reused, even for
+an identical edit by the same author in the same second. Undo and Redo
+move the same step file, preserving its revision across restarts. For
+older files without a revision, use the step number and SHA-256 of the
+original step bytes. Reading them requires no migration. The history
+list only loads the requested steps. No ID enters a recipe or render.
+
+`edit_undo` accepts an optional string `expected_revision`. Under the
+project lock, `Project::undo_if` compares it with the newest step before
+checking files or moving history. A mismatch or empty stack returns
+`conflict` without touching either stack or any project file. A match
+still goes through the outside-edit checks below. The command never
+walks back through other changes. An explicit null is a type error.
+Omitting the argument keeps global Undo, as used by Ctrl+Z.
+
+**Project lock** (`project.rs`). Every writer takes an exclusive OS
+lock on `.duck-echo/writer`. The file stays in place so that all writers
+lock the same file. Closing the handle or exiting releases the lock.
+While holding it, the writer also creates the original `.duck-echo/lock`
+marker exclusively for compatibility. A marker older than ten seconds
+can be reclaimed only after taking the OS lock. A slow or suspended
+writer therefore keeps its turn. A waiter gives up after 20 seconds.
+Update all participating programs to get this protection. Older builds
+only check the marker's age.
+
+**Concurrent saves.** A change works out its new text without holding
+anything, then takes the project lock, reads the files again and writes
+only if each still holds exactly the text it read. If another
 program saved first, the change is worked out again on the new text, this
 time holding the lock, so no Duck Echo program can save in between. If
 the file changed even then (only a program that is not Duck Echo can do
@@ -681,10 +712,15 @@ editor and the timeline look at the open file twice a second; when it
 changed, `Project::notice_outside` first records a change no Duck Echo
 program made ("Changed outside Duck Echo", by `outside`), then the
 newest steps someone else made to that file give the three-second note,
-with Undo. Steps are known by number, time and title, since an Undo
-frees its number for the next step. Typed text is saved whole, so before
-saving it the editor checks the file still holds what the typing started
-from; if not, the person chooses Keep mine or Use theirs. Settings >
+with Undo. The note, its button and the list of seen changes use the
+displayed revision. A click is valid only for that revision. If an
+edit is pending locally, the note leaves it alone and asks the person
+to finish first. The editor passes the exact text it started from as
+`file_set_text.expected_text`. The shared command checks that optional
+string every time it plans the save, including a retry under the lock.
+If the text changed, the person chooses Keep mine or Use theirs. For an
+older caller that omits the argument, the first read serves as the base
+for any retry. Settings >
 Connect an AI assistant (`connect.rs`) writes the lines for Claude
 Desktop: `duck-echo-mcp` next to the Studio (or the AppImage with `mcp`)
 and `--root` set to the sounds folder. The test
@@ -1044,6 +1080,7 @@ Codes for recipes: `syntax`, `unknown_field`, `unknown_variant`,
 `missing_field`, `type_mismatch`, `out_of_range`, `invalid_format`,
 `unsupported_version`, `invalid`, `duplicate_field`. For files and tool
 arguments: `not_found` (a file, folder or preset), `already_exists`,
+`conflict` (the expected revision or original text is stale),
 `path_refused` (outside the root, absolute, `..`, a preset as a write
 target, the wrong extension), `io` (exists but cannot be read, decoded or
 written) and `invalid_argument` (a value or combination that cannot be
@@ -1061,6 +1098,8 @@ output is one line per issue in the same order.
 | serde_path_to_error | core | Field path for the rare serde error the schema walk does not pre-empt. |
 | strsim | core | "Did you mean" suggestions. |
 | hound | audio | WAV read and write, zero dependencies of its own. |
+| fs4 | tools | Cross-platform OS file locks keep a paused writer safe and release on process exit. The equivalent standard library API needs Rust 1.89. The workspace supports 1.87. Only the synchronous API is used. |
+| getrandom | tools | Generate history revisions from the operating system across independent processes and restarts, even when the clock and edited bytes match. This runs only on the project writer, independent of every audio seed. |
 | vorbis_rs 0.5 | audio (`ogg` feature), tools | Writes OGG Vorbis, for music sent to a game (Phase 3: about 14 times smaller than a WAV, streamed by Duck Forge). There is no mature Vorbis encoder in Rust, so it builds Xiph's `libvorbis`, with the aoTuV tuning, from C (about 37,700 lines, through `aotuv_lancer_vorbis_sys` and `ogg_next_sys`): building Duck Echo from source now needs a C compiler. BSD-3-Clause. Its default feature (a random stream serial, through `getrandom`) is off: Duck Echo makes the serial from the recipe's hash. It needs Rust 1.87, so the libraries' `rust-version` went from 1.80 to 1.87 (Duck Forge needs 1.87 as well). |
 | lewton 0.10 | audio (`ogg` feature), tools | Reads OGG Vorbis: `analyze`, `compare` and `mix_check` take `.ogg`, and every OGG Duck Echo writes is decoded again and checked before it is kept. Pure Rust (about 6,400 lines, with `ogg` 0.8, `tinyvec` and `byteorder`), MIT or Apache-2.0, and the decoder Duck Forge streams music with, so Duck Echo checks its files with the code that will play them. |
 | clap | cli | Argument parsing. |
@@ -1088,8 +1127,7 @@ library. The Studio checks for new versions with the system's own `curl`
 (Windows 10 and later have it; so does nearly every Linux), as Duck Forge
 does: no web library.
 
-The MCP server and the tools crate add no external dependencies beyond
-`toml_edit`: the protocol layer is plain `serde_json` (see above), and
+The MCP protocol layer uses plain `serde_json` (see above), and
 `toml` and `toml_edit` write edited recipes. Pictures add none either: `analyze::png` is a small PNG encoder
 (palette image, zlib with fixed-Huffman deflate and LZ77, CRC-32 and
 Adler-32, about 240 lines plus a test-only inflater that proves round

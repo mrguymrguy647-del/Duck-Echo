@@ -244,17 +244,18 @@ impl StudioApp {
         }
     }
 
-    /// Before Undo or Redo with a sound open: save what waits. Returns
-    /// true when the Undo was used up taking back typing that has a
-    /// mistake (it was never saved).
+    /// Stop before changing project history if the sound could not be
+    /// saved or Undo took back a typing mistake.
     fn editor_before_undo(&mut self) -> bool {
         match (&mut self.editor, &self.root) {
             (Some(editor), Some(root)) => {
-                let took_back = editor.before_undo(root, Instant::now());
-                if took_back {
+                let stop = editor.before_undo(root, Instant::now());
+                if stop && editor.has_local_edits() {
+                    self.warn("Finish your unsaved edits before using Undo or Redo.".into());
+                } else if stop {
                     self.say("Took back the typing.".into());
                 }
-                took_back
+                stop
             }
             _ => false,
         }
@@ -273,15 +274,33 @@ impl StudioApp {
         if self.editor_before_undo() {
             return;
         }
-        self.rescan();
-        let title = self.undo_title.clone();
         let done = self.run_command("edit_undo", json!({}));
         self.editor_after_undo();
-        if done.is_some() {
-            self.say(match title {
-                Some(t) => format!("Undid: {t}."),
-                None => "Undone.".into(),
-            });
+        if let Some(done) = done {
+            self.say(sentence(done["done"].as_str().unwrap_or("Undone")));
+        }
+    }
+
+    /// The Undo beside a change is only for that change. Global Undo's
+    /// editor_before_undo would save or discard the person's typing.
+    pub(crate) fn undo_visit(&mut self, revision: &str) {
+        if self.editor.as_ref().is_some_and(|e| e.has_local_edits()) {
+            self.warn("Nothing was undone. Finish your edits, then review History.".into());
+            return;
+        }
+        if let Some(done) = self.run_command("edit_undo", json!({"expected_revision": revision})) {
+            self.editor_after_undo();
+            self.say(sentence(done["done"].as_str().unwrap_or("Undone")));
+        } else if let Some(root) = &self.root
+            && let Ok(list) = Project::new(root).history_list(50)
+        {
+            // The newer step may be in another file, so a check of the
+            // open file alone would leave the History panel out of date.
+            if let Some(editor) = &mut self.editor {
+                editor.history = list.steps;
+            } else if let Some(view) = &mut self.song_view {
+                view.history = list.steps;
+            }
         }
     }
 
@@ -290,15 +309,10 @@ impl StudioApp {
         if self.editor_before_undo() {
             return;
         }
-        self.rescan();
-        let title = self.redo_title.clone();
         let done = self.run_command("edit_redo", json!({}));
         self.editor_after_undo();
-        if done.is_some() {
-            self.say(match title {
-                Some(t) => format!("Redid: {t}."),
-                None => "Redone.".into(),
-            });
+        if let Some(done) = done {
+            self.say(sentence(done["done"].as_str().unwrap_or("Redone")));
         }
     }
 

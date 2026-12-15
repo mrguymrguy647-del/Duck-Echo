@@ -38,6 +38,8 @@ pub enum Code {
     NotFound,
     /// A file that a tool would create already exists.
     AlreadyExists,
+    /// An edit or Undo was based on a version that is no longer current.
+    Conflict,
     /// A path a tool may not use: outside the server root, absolute, with
     /// `..`, a built-in preset as a write target, or the wrong extension.
     PathRefused,
@@ -67,6 +69,7 @@ impl fmt::Display for Code {
             Code::DuplicateField => "duplicate_field",
             Code::NotFound => "not_found",
             Code::AlreadyExists => "already_exists",
+            Code::Conflict => "conflict",
             Code::PathRefused => "path_refused",
             Code::Io => "io",
             Code::InvalidArgument => "invalid_argument",

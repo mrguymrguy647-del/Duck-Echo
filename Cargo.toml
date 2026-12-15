@@ -27,6 +27,8 @@ toml_edit = "0.25"
 schemars = "1"
 serde_path_to_error = "0.1"
 strsim = "0.11"
+fs4 = "1.1"
+getrandom = "0.4"
 hound = "3.5"
 # Unpacks zip files (uv and llama.cpp come as zip files) for the Duck
 # Ear's installer. Pure Rust, no dependencies of its own.

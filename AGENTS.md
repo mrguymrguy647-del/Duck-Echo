@@ -20,7 +20,7 @@ duck-echo do sound_set '{"file": "sfx/coin.toml", "path": "layers[0].pitch.start
 duck-echo validate sfx/coin.toml --json        # every problem, with its field and a suggestion
 duck-echo render sfx/coin.toml -o sfx/coin.wav --json   # the WAV, and its analysis
 duck-echo compare preset:coin sfx/coin.toml    # what changed, in plain words
-duck-echo do edit_undo             # take the last step back
+duck-echo do edit_undo '{"expected_revision":"<revision returned by sound_set>"}' --by agent
 ```
 
 From the source, `cargo run -p duck-echo-cli -- <command>` runs the same
@@ -43,6 +43,10 @@ The rules:
 - **Change files with `duck-echo do` or the MCP tools**, with
   `--by agent`. They keep a person's comments and layout, and each change
   is one step of the Undo history a person in the Studio shares.
+- **Keep the `revision` from each change.** To take that change back,
+  pass it as `expected_revision` to `edit_undo`. A no-op has no revision.
+  On `conflict`, stop and review `edit_history`. Never retry unguarded
+  or substitute the newest revision. Plain Undo can undo a person's work.
 - `preset:NAME` and `instrument:NAME` work anywhere a file is expected.
 - With `--json`, stdout holds one JSON document, failures too. Each error
   has a `code`, a `path` and often `allowed` and a `suggestion`.

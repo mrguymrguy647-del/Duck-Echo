@@ -14,8 +14,8 @@
 //! A step names the files it changed, with their whole text before and
 //! after. Undo writes the "before" text back; Redo writes the "after".
 //!
-//! The history is only read and written while the project's lock is held
-//! (see [`crate::project`]), so two programs never change it at once.
+//! Changes to history (including the check for guarded Undo) happen
+//! under the project lock. A displayed history list can go stale.
 //! Every step file is written with [`crate::save::write_atomic`].
 
 use crate::save::write_atomic;
@@ -69,6 +69,10 @@ pub struct Step {
     /// The step's number, from its file name. Not stored inside the file.
     #[serde(skip)]
     pub number: u64,
+    /// Identity of this exact edit, including the latest save of a drag.
+    /// Older steps have no such field on disk (see `read_step`).
+    #[serde(default)]
+    pub revision: String,
     /// What it did, in a few words: "Set layers[0].volume to 0.6".
     pub title: String,
     /// Who made it.
@@ -81,6 +85,26 @@ pub struct Step {
     pub stroke: Option<u64>,
     /// The files it changed.
     pub files: Vec<FileChange>,
+}
+
+impl Step {
+    /// Start a fresh revision before writing any project files. Two edits
+    /// can have identical bytes, number, author and time, even across runs.
+    pub(crate) fn new(title: String, by: Who, stroke: Option<u64>) -> Result<Self, ToolError> {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).map_err(|e| {
+            ToolError::failed(Code::Io, format!("cannot make an Undo revision: {e}"))
+        })?;
+        Ok(Self {
+            number: 0,
+            revision: format!("{:032x}", u128::from_be_bytes(bytes)),
+            title,
+            by,
+            time: now_seconds(),
+            stroke,
+            files: Vec::new(),
+        })
+    }
 }
 
 /// The history folder of a project.
@@ -112,18 +136,27 @@ impl History {
     }
 
     /// The step numbers in `dir`, oldest first.
-    fn numbers_in(dir: &Path) -> Vec<u64> {
-        let mut out: Vec<u64> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                name.strip_suffix(".json")?.parse().ok()
-            })
-            .collect();
+    fn numbers_in(dir: &Path) -> Result<Vec<u64>, ToolError> {
+        // A missing stack is empty. A failed listing could hide a newer
+        // edit, so never use a partial list to pick the step to undo.
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io_error("list", dir, e)),
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            let name = entry.map_err(|e| io_error("list", dir, e))?.file_name();
+            if let Some(n) = name
+                .to_string_lossy()
+                .strip_suffix(".json")
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                out.push(n);
+            }
+        }
         out.sort_unstable();
-        out
+        Ok(out)
     }
 
     fn file_of(dir: &Path, number: u64) -> PathBuf {
@@ -140,6 +173,12 @@ impl History {
             )
         })?;
         step.number = number;
+        // Legacy files need a stable identity even after a restart or a
+        // move to/from undone/. Don't rewrite them just to read History.
+        if step.revision.is_empty() {
+            let hash = crate::asset::sha256_hex(text.as_bytes());
+            step.revision = format!("legacy-{number}-{hash}");
+        }
         Ok(step)
     }
 
@@ -150,9 +189,15 @@ impl History {
 
     /// Every step that can be undone, newest first.
     pub fn steps(&self) -> Result<Vec<Step>, ToolError> {
-        Self::numbers_in(&self.dir)
+        self.recent(usize::MAX)
+    }
+
+    /// Only load (and fingerprint for old projects) the steps requested.
+    pub(crate) fn recent(&self, limit: usize) -> Result<Vec<Step>, ToolError> {
+        Self::numbers_in(&self.dir)?
             .into_iter()
             .rev()
+            .take(limit)
             .map(|n| Self::read_step(&self.dir, n))
             .collect()
     }
@@ -161,31 +206,43 @@ impl History {
     /// Undo takes the newest step first, so the one undone last has the
     /// lowest number: Redo goes up from there.
     pub fn undone(&self) -> Result<Vec<Step>, ToolError> {
+        self.to_redo(usize::MAX)
+    }
+
+    /// At most `limit` steps, starting with the next Redo.
+    pub(crate) fn to_redo(&self, limit: usize) -> Result<Vec<Step>, ToolError> {
         let dir = self.undone_dir();
-        Self::numbers_in(&dir)
+        Self::numbers_in(&dir)?
             .into_iter()
+            .take(limit)
             .map(|n| Self::read_step(&dir, n))
             .collect()
     }
 
     /// The newest step, if there is one.
     pub fn newest(&self) -> Result<Option<Step>, ToolError> {
-        match Self::numbers_in(&self.dir).last() {
-            Some(n) => Self::read_step(&self.dir, *n).map(Some),
-            None => Ok(None),
-        }
+        Ok(self.recent(1)?.pop())
     }
 
     /// The text of `path` after the newest step that changed it: what
     /// Duck Echo last wrote there. `None` when no step mentions the file.
     pub fn last_known(&self, path: &str) -> Result<Option<Option<String>>, ToolError> {
-        for n in Self::numbers_in(&self.dir).into_iter().rev() {
+        for n in Self::numbers_in(&self.dir)?.into_iter().rev() {
             let step = Self::read_step(&self.dir, n)?;
             if let Some(change) = step.files.iter().find(|c| c.path == path) {
                 return Ok(Some(change.after.clone()));
             }
         }
         Ok(None)
+    }
+
+    /// Record a change observed on disk, outside Duck Echo.
+    pub(crate) fn record_outside(&self, change: FileChange) -> Result<(), ToolError> {
+        let title = format!("Changed outside Duck Echo: {}", change.path);
+        let mut step = Step::new(title, Who::Outside, None)?;
+        step.files.push(change);
+        self.record(step)?;
+        Ok(())
     }
 
     /// Add a step. A step whose stroke matches the newest step's (same
@@ -198,8 +255,10 @@ impl History {
         if step.files.is_empty() {
             return Ok(None);
         }
+        let numbers = Self::numbers_in(&self.dir)?;
         let _ = std::fs::remove_dir_all(self.undone_dir());
-        if let (Some(stroke), Some(mut last)) = (step.stroke, self.newest()?) {
+        if let (Some(stroke), Some(&number)) = (step.stroke, numbers.last()) {
+            let mut last = Self::read_step(&self.dir, number)?;
             if last.stroke == Some(stroke) && last.by == step.by {
                 for change in step.files {
                     match last.files.iter_mut().find(|c| c.path == change.path) {
@@ -210,12 +269,12 @@ impl History {
                 last.files.retain(|c| c.before != c.after);
                 last.title = step.title;
                 last.time = step.time;
+                last.revision = step.revision;
                 Self::write_step(&self.dir, &last)?;
                 return Ok(Some(last.number));
             }
         }
         std::fs::create_dir_all(&self.dir).map_err(|e| io_error("create", &self.dir, e))?;
-        let numbers = Self::numbers_in(&self.dir);
         step.number = numbers.last().map_or(1, |n| n + 1);
         Self::write_step(&self.dir, &step)?;
         // Keep the newest MOST_STEPS.

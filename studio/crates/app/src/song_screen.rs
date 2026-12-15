@@ -164,7 +164,7 @@ impl StudioApp {
         let mut play = None;
         let mut stop = false;
         let mut actions = Vec::new();
-        let mut undo_visit = false;
+        let mut undo_visit = None;
         let mut send_choice = None;
 
         egui::Panel::top("song bar").show(ui, |ui| {
@@ -231,7 +231,7 @@ impl StudioApp {
             });
             if let Some(visit) = view.visit.as_ref().filter(|v| v.shows(Instant::now())) {
                 if together::note(ui, visit) {
-                    undo_visit = true;
+                    undo_visit = view.visit.take();
                 }
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(200));
@@ -332,11 +332,8 @@ impl StudioApp {
         if stop {
             self.stop();
         }
-        if undo_visit {
-            if let Some(view) = &mut self.song_view {
-                view.visit = None;
-            }
-            self.undo();
+        if let Some(visit) = undo_visit {
+            self.undo_visit(&visit.revision);
         }
         if let Some(choice) = send_choice {
             let rel = self.song_view.as_ref().map(|v| v.rel.clone());

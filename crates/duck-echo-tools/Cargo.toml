@@ -15,6 +15,10 @@ duck-echo-ear = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 schemars = { workspace = true }
+# Cross-process file locks on Rust 1.87 (std gained them in 1.89).
+fs4 = { workspace = true }
+# OS-generated identifiers for shared history, independent of the audio seed.
+getrandom = { workspace = true }
 toml = { workspace = true }
 # Changes the values inside a TOML file's text, so the comments, blank
 # lines and layout a person wrote survive every command.

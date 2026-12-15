@@ -335,7 +335,28 @@ fn typing_never_saves_over_a_change_made_meanwhile() {
     )
     .unwrap();
     commands::run(&Project::new(&root), command, Who::Agent, None, "").unwrap();
-    assert!(editor.tick(&root, start + TYPING_PAUSE * 2).is_some());
+    // The save before Ctrl+Z detects the conflict too. Stop before an
+    // ordinary Undo could undo the assistant's change instead.
+    let mine = editor.text.clone();
+    assert!(editor.before_undo(&root, start + TYPING_PAUSE));
+    assert_eq!(editor.conflict, Some(file(&dir)));
+
+    // The assistant changes it once more before Keep mine. Ask again
+    // before replacing a version the person hasn't seen.
+    let command = commands::parse(
+        "sound_set",
+        &json!({"file": "coin.toml", "path": "layers[0].duty", "value": 0.5}),
+        "",
+    )
+    .unwrap();
+    commands::run(&Project::new(&root), command, Who::Agent, None, "").unwrap();
+    let newer = file(&dir);
+    let history = Project::new(&root).history_list(10).unwrap();
+    assert!(editor.keep_mine(&root).unwrap_err().contains("Keep mine"));
+    assert_eq!(file(&dir), newer);
+    assert_eq!(editor.conflict, Some(newer));
+    assert_eq!(editor.text, mine);
+    assert_eq!(Project::new(&root).history_list(10).unwrap(), history);
     editor.keep_mine(&root).unwrap();
     assert!(file(&dir).contains("decay = 0.6"));
     let steps = Project::new(&root).history_list(5).unwrap().steps;

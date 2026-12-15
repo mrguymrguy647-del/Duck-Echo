@@ -7,8 +7,8 @@
 //! 1. A change reads the files it needs, works out their new text, and
 //!    checks it. That can be slow (checking a song reads its instruments),
 //!    so it happens without holding anything.
-//! 2. Then it takes the project's lock (`.duck-echo/lock`, a file created
-//!    with "fail if it exists"), reads the files again, and writes only if
+//! 2. Then it takes the project's lock (an OS file lock and the marker
+//!    used by earlier versions), reads the files again, and writes only if
 //!    each one still holds exactly the text it read. The lock makes "is it
 //!    still the same?" and "write" happen together, so two programs can
 //!    never both see the old text and both write.
@@ -34,8 +34,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// A lock left by a program that stopped (a crash, a power cut) is
-/// removed once it is this old. A real change holds it for milliseconds.
+/// Only recover a stale legacy marker while holding the OS lock.
 const STALE_LOCK: Duration = Duration::from_secs(10);
 /// How long a change waits for another program's lock before giving up.
 const LOCK_WAIT: Duration = Duration::from_secs(20);
@@ -45,9 +44,11 @@ pub struct Project<'r> {
     root: &'r Root,
 }
 
-/// The project's lock, held while it lives. Dropping it removes the file.
+/// Remove the legacy marker before closing the file that holds the OS
+/// lock. The file itself stays so all waiters always lock the same file.
 struct Lock {
     path: PathBuf,
+    _writer: std::fs::File,
 }
 
 impl Drop for Lock {
@@ -78,6 +79,10 @@ pub struct Done {
     /// changed (the file already held that text).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<u64>,
+    /// Pass this exact value to `edit_undo.expected_revision`. Absent
+    /// when the command made no change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     /// The files it changed, relative to the project folder.
     pub files: Vec<String>,
 }
@@ -87,6 +92,8 @@ pub struct Done {
 pub struct HistoryLine {
     /// The step's number.
     pub step: u64,
+    /// The same identity the change returned, including after Redo.
+    pub revision: String,
     /// What it did.
     pub title: String,
     /// Who made it.
@@ -113,6 +120,7 @@ impl From<&Step> for HistoryLine {
     fn from(step: &Step) -> Self {
         Self {
             step: step.number,
+            revision: step.revision.clone(),
             title: step.title.clone(),
             by: step.by,
             who: step.by.label(),
@@ -172,48 +180,75 @@ impl<'r> Project<'r> {
 
     /// Take the project's lock, waiting while another program holds it.
     fn lock(&self) -> Result<Lock, ToolError> {
+        self.lock_with_timeout(LOCK_WAIT)
+    }
+
+    fn lock_with_timeout(&self, timeout: Duration) -> Result<Lock, ToolError> {
         let dir = self.own_dir();
         std::fs::create_dir_all(&dir).map_err(|e| {
             ToolError::failed(Code::Io, format!("cannot create {}: {e}", dir.display()))
         })?;
-        let path = dir.join("lock");
         let started = Instant::now();
+        let wait = || {
+            if started.elapsed() >= timeout {
+                return Err(ToolError::failed(
+                    Code::Io,
+                    format!("another Duck Echo program has been saving to this project for {} seconds; try again", timeout.as_secs()),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+            Ok(())
+        };
+        // A live writer can be suspended for longer than STALE_LOCK.
+        // Only the OS can tell that writer from a crashed one.
+        let writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("writer"))
+            .map_err(|e| ToolError::failed(Code::Io, format!("cannot open project lock: {e}")))?;
+        loop {
+            match fs4::FileExt::try_lock(&writer) {
+                Ok(()) => break,
+                Err(fs4::TryLockError::WouldBlock) => wait()?,
+                Err(fs4::TryLockError::Error(e)) => {
+                    return Err(ToolError::failed(
+                        Code::Io,
+                        format!("cannot lock project: {e}"),
+                    ))
+                }
+            }
+        }
+
+        // Stay compatible with programs that only know the marker.
+        let path = dir.join("lock");
         loop {
             match std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&path)
             {
-                Ok(_) => return Ok(Lock { path }),
+                Ok(_) => {
+                    return Ok(Lock {
+                        path,
+                        _writer: writer,
+                    })
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     let old = std::fs::metadata(&path)
                         .and_then(|m| m.modified())
                         .ok()
                         .and_then(|t| t.elapsed().ok())
                         .is_some_and(|age| age > STALE_LOCK);
-                    if old {
-                        let _ = std::fs::remove_file(&path);
+                    if old && std::fs::remove_file(&path).is_ok() {
                         continue;
                     }
-                    if started.elapsed() > LOCK_WAIT {
-                        return Err(ToolError::failed(
-                            Code::Io,
-                            "another Duck Echo program has been saving to this project for 20 seconds; try again",
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(2));
+                    wait()?;
                 }
                 // On Windows, a lock being removed at this moment can say
                 // "access denied" for an instant: try again.
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                    if started.elapsed() > LOCK_WAIT {
-                        return Err(ToolError::failed(
-                            Code::Io,
-                            format!("cannot take the project lock {}: {e}", path.display()),
-                        ));
-                    }
-                    std::thread::sleep(Duration::from_millis(2));
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => wait()?,
                 Err(e) => {
                     return Err(ToolError::failed(
                         Code::Io,
@@ -233,10 +268,10 @@ impl<'r> Project<'r> {
     pub fn notice_outside(&self, rel: &str) -> Result<bool, ToolError> {
         let history = self.history();
         let _lock = self.lock()?;
-        let before = history.steps()?.first().map(|s| s.number);
+        let before = history.newest()?.map(|s| s.number);
         let now = read_text(&self.full(rel))?;
         self.note_outside(&history, rel, &now)?;
-        let after = history.steps()?.first().map(|s| s.number);
+        let after = history.newest()?.map(|s| s.number);
         Ok(after != before)
     }
 
@@ -250,17 +285,10 @@ impl<'r> Project<'r> {
     ) -> Result<(), ToolError> {
         if let Some(known) = history.last_known(rel)? {
             if &known != now {
-                history.record(Step {
-                    number: 0,
-                    title: format!("Changed outside Duck Echo: {rel}"),
-                    by: Who::Outside,
-                    time: now_seconds(),
-                    stroke: None,
-                    files: vec![FileChange {
-                        path: rel.to_string(),
-                        before: known,
-                        after: now.clone(),
-                    }],
+                history.record_outside(FileChange {
+                    path: rel.to_string(),
+                    before: known,
+                    after: now.clone(),
                 })?;
             }
         }
@@ -323,7 +351,7 @@ impl<'r> Project<'r> {
         for (rel, text) in reads.iter().zip(&now) {
             self.note_outside(&history, rel, text)?;
         }
-        let mut files = Vec::new();
+        let mut edit = Step::new(planned.title.clone(), by, stroke)?;
         for (rel, text) in &planned.writes {
             let path = self.full(rel);
             let old = &now[reads.iter().position(|r| r == rel).expect("checked")];
@@ -336,25 +364,20 @@ impl<'r> Project<'r> {
                     ToolError::failed(Code::Io, format!("cannot delete {rel}: {e}"))
                 })?,
             }
-            files.push(FileChange {
+            edit.files.push(FileChange {
                 path: rel.clone(),
                 before: old.clone(),
                 after: text.clone(),
             });
         }
-        let names = files.iter().map(|c| c.path.clone()).collect();
-        let step = history.record(Step {
-            number: 0,
-            title: planned.title.clone(),
-            by,
-            time: now_seconds(),
-            stroke,
-            files,
-        })?;
+        let names = edit.files.iter().map(|c| c.path.clone()).collect();
+        let revision = edit.revision.clone();
+        let step = history.record(edit)?;
         Ok(Done {
             ok: true,
             done: planned.title,
             step,
+            revision: step.map(|_| revision),
             files: names,
         })
     }
@@ -366,9 +389,26 @@ impl<'r> Project<'r> {
     /// and this Undo stops with a message saying so: nothing is
     /// overwritten. The next Undo takes the outside change back.
     pub fn undo(&self, by: Who) -> Result<Done, ToolError> {
+        self.undo_if(by, None)
+    }
+
+    /// With an expected revision, undo only that exact edit if it is
+    /// still newest. Checking and undoing must share the same lock.
+    pub fn undo_if(&self, by: Who, expected_revision: Option<&str>) -> Result<Done, ToolError> {
         let _lock = self.lock()?;
         let history = self.history();
-        let Some(step) = history.newest()? else {
+        let newest = history.newest()?;
+        // Check before swap: even recording an outside edit would clear Redo.
+        if let Some(expected) = expected_revision {
+            if newest.as_ref().map(|s| s.revision.as_str()) != Some(expected) {
+                return Err(ToolError::issue(Issue::error(
+                    Code::Conflict,
+                    "expected_revision",
+                    "The project changed. Nothing was undone. Review History before trying again.",
+                )));
+            }
+        }
+        let Some(step) = newest else {
             return Err(ToolError::failed(
                 Code::Invalid,
                 "there is nothing to undo in this project",
@@ -380,6 +420,7 @@ impl<'r> Project<'r> {
             ok: true,
             done: format!("Undid: {}", step.title),
             step: Some(step.number),
+            revision: Some(step.revision),
             files: step.files.iter().map(|c| c.path.clone()).collect(),
         })
     }
@@ -388,7 +429,7 @@ impl<'r> Project<'r> {
     pub fn redo(&self, by: Who) -> Result<Done, ToolError> {
         let _lock = self.lock()?;
         let history = self.history();
-        let Some(step) = history.undone()?.into_iter().next() else {
+        let Some(step) = history.to_redo(1)?.pop() else {
             return Err(ToolError::failed(
                 Code::Invalid,
                 "there is nothing to redo: nothing was undone since the last change",
@@ -400,6 +441,7 @@ impl<'r> Project<'r> {
             ok: true,
             done: format!("Redid: {}", step.title),
             step: Some(step.number),
+            revision: Some(step.revision),
             files: step.files.iter().map(|c| c.path.clone()).collect(),
         })
     }
@@ -432,19 +474,12 @@ impl<'r> Project<'r> {
             let names: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
             if way == Direction::Undo {
                 for (rel, now) in &changed {
-                    history.record(Step {
-                        number: 0,
-                        title: format!("Changed outside Duck Echo: {rel}"),
-                        by: Who::Outside,
-                        time: now_seconds(),
-                        stroke: None,
-                        files: vec![FileChange {
-                            path: rel.clone(),
-                            before: expected(
-                                step.files.iter().find(|c| &c.path == rel).expect("listed"),
-                            ),
-                            after: now.clone(),
-                        }],
+                    history.record_outside(FileChange {
+                        path: rel.clone(),
+                        before: expected(
+                            step.files.iter().find(|c| &c.path == rel).expect("listed"),
+                        ),
+                        after: now.clone(),
                     })?;
                 }
                 return Err(ToolError::failed(
@@ -489,15 +524,13 @@ impl<'r> Project<'r> {
         let history = self.history();
         Ok(HistoryList {
             steps: history
-                .steps()?
+                .recent(limit)?
                 .iter()
-                .take(limit)
                 .map(HistoryLine::from)
                 .collect(),
             undone: history
-                .undone()?
+                .to_redo(limit)?
                 .iter()
-                .take(limit)
                 .map(HistoryLine::from)
                 .collect(),
         })
@@ -735,6 +768,58 @@ mod tests {
             p.history_list(10_000).unwrap().steps.len(),
             crate::history::MOST_STEPS
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn two_requests_for_one_revision_cannot_undo_two_steps() {
+        let dir = project_dir("same-undo");
+        let root = Root::new(&dir).unwrap();
+        let project = Project::new(&root);
+        let reads = ["a.txt".to_string()];
+        project
+            .apply(&reads, Who::Person, None, set("one"))
+            .unwrap();
+        let edit = project.apply(&reads, Who::Agent, None, set("two")).unwrap();
+        let revision = edit.revision.unwrap();
+        let ready = std::sync::Barrier::new(2);
+        let undo = || {
+            ready.wait();
+            project.undo_if(Who::Agent, Some(&revision))
+        };
+        let results = std::thread::scope(|s| {
+            let other = s.spawn(undo);
+            [undo(), other.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        let error = results
+            .into_iter()
+            .find_map(Result::err)
+            .unwrap()
+            .into_report();
+        assert_eq!(error.errors[0].code, Code::Conflict);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one");
+        assert_eq!(project.redo(Who::Person).unwrap().revision, Some(revision));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_slow_writer_keeps_its_lock_even_if_the_marker_looks_stale() {
+        let dir = project_dir("slow-writer");
+        let root = Root::new(&dir).unwrap();
+        let p = Project::new(&root);
+        let writer = p.lock().unwrap();
+        let marker = dir.join(".duck-echo/lock");
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        assert!(p.lock_with_timeout(Duration::ZERO).is_err());
+        assert!(marker.exists());
+        drop(writer);
+        drop(p.lock().unwrap());
         std::fs::remove_dir_all(&dir).ok();
     }
 

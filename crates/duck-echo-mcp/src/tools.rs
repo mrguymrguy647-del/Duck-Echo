@@ -265,7 +265,7 @@ fn original_definitions() -> Vec<Value> {
         tool(
             "create",
             "Create a recipe file",
-            "Validate a recipe or a song and save it as a file (.toml or .json by extension) relative to the server root, creating folders as needed. Give the document as `recipe`, or give `from` (preset:NAME, instrument:NAME, example:NAME or a file) to save a copy of it: the copy is named after its new file and its description says what it was copied from, and a TOML copy keeps its comments. Refuses an invalid document (returning its report) and refuses to replace an existing file unless `overwrite` is true. The save is one step of the project's Undo history (edit_undo takes it back).",
+            "Validate a recipe or a song and save it as a file (.toml or .json by extension) relative to the server root, creating folders as needed. Give the document as `recipe`, or give `from` (preset:NAME, instrument:NAME, example:NAME or a file) to save a copy of it: the copy is named after its new file and its description says what it was copied from, and a TOML copy keeps its comments. Refuses an invalid document (returning its report) and refuses to replace an existing file unless `overwrite` is true. When a save changes a file, keep its `revision` and pass it as `expected_revision` to `edit_undo` to undo that save.",
             json!({
                 "path": { "type": "string", "description": "File to write, ending in .toml or .json." },
                 "recipe": { "type": "object", "description": "The recipe or song as a JSON object. Give this or `from`." },
@@ -278,7 +278,7 @@ fn original_definitions() -> Vec<Value> {
         tool(
             "edit",
             "Edit a recipe",
-            &format!("Change a recipe by path and validate the result. Each op is {{\"path\": \"layers[0].pitch.start\", \"value\": \"C5\"}} to set (an index equal to the array length appends; missing tables are created) or {{\"path\": \"effects[1]\", \"remove\": true}} to remove. Returns the edited recipe. A file is rewritten only if the result is valid (its comments and layout stay); an invalid result returns the report and changes nothing. Songs are edited the same way, with paths such as tracks[1].notes[3].note. {RECIPE_SOURCE}"),
+            &format!("Change a recipe by path and validate the result. Each op is {{\"path\": \"layers[0].pitch.start\", \"value\": \"C5\"}} to set (an index equal to the array length appends; missing tables are created) or {{\"path\": \"effects[1]\", \"remove\": true}} to remove. Returns the edited recipe. When the file changes, keep the returned `revision` and pass it as `expected_revision` to `edit_undo` to undo that edit. A file is rewritten only if the result is valid (its comments and layout stay); an invalid result returns the report and changes nothing. Songs are edited the same way, with paths such as tracks[1].notes[3].note. {RECIPE_SOURCE}"),
             with(recipe_props(), json!({
                 "ops": {
                     "type": "array",
@@ -582,6 +582,16 @@ fn to_value<T: serde::Serialize>(v: &T) -> Value {
     serde_json::from_str(&serde_json::to_string(v).expect("serializes")).expect("valid json")
 }
 
+/// Expose the revision of this write on the original create and edit tools.
+/// A preview or a no-op has no revision. Looking up the newest step here
+/// could give the caller another writer's revision instead.
+fn with_revision(mut result: Value, revision: Option<&str>) -> Value {
+    if let Some(revision) = revision {
+        result["revision"] = revision.into();
+    }
+    result
+}
+
 /// `create` with `from`: the `file_copy_from` command, answered in
 /// `create`'s own shape, with `to` reported as `arguments.path`.
 fn create_from(
@@ -610,27 +620,34 @@ fn create_from(
         to: path_arg.to_string(),
         overwrite: opt_bool(args, "overwrite")?,
     });
-    commands::run(&Project::new(root), command, Who::Agent, None, "arguments.").map_err(
-        |mut e| {
+    let done = commands::run(&Project::new(root), command, Who::Agent, None, "arguments.")
+        .map_err(|mut e| {
             for issue in e.issues_mut() {
                 if issue.path == "arguments.to" {
                     issue.path = "arguments.path".into();
                 }
             }
             e
-        },
-    )?;
-    let loaded = load_doc(root, &Source::Path(path.to_path_buf()))?;
-    Ok((
-        json!({
-            "ok": true,
-            "path": root.show(path),
-            "kind": loaded.kind(),
-            "from": from,
-            "warnings": loaded.report().warnings
-        }),
-        Vec::new(),
-    ))
+        })?;
+    let revision = done["revision"].as_str();
+    let mut result = json!({"ok": true, "path": root.show(path), "from": from});
+    // The copy was validated before saving. A concurrent delete can make
+    // the read-back fail, but must not hide a successful write's revision.
+    match load_doc(root, &Source::Path(path.to_path_buf())) {
+        Ok(loaded) => {
+            result["kind"] = loaded.kind().into();
+            result["warnings"] = json!(loaded.report().warnings);
+        }
+        Err(e) if revision.is_none() => return Err(e),
+        Err(_) => {
+            result["warnings"] = json!([Issue::warning(
+                Code::Io,
+                "arguments.path",
+                "The copy was saved, but could not be read back. Check the file and edit_history.",
+            )]);
+        }
+    }
+    Ok((with_revision(result, revision), Vec::new()))
 }
 
 /// Run a tool. `None` for an unknown tool name.
@@ -776,7 +793,7 @@ fn run(
             // program's change unseen.
             let project = Project::new(root);
             let rel = project.name_of(&path);
-            project.apply(std::slice::from_ref(&rel), Who::Agent, None, |texts| {
+            let done = project.apply(std::slice::from_ref(&rel), Who::Agent, None, |texts| {
                 if texts[0].is_some() && !overwrite {
                     return Err(ToolError::issue(
                         Issue::error(
@@ -794,12 +811,13 @@ fn run(
                     writes: vec![(rel.clone(), Some(text.clone()))],
                 })
             })?;
-            plain(json!({
+            let result = json!({
                 "ok": true,
                 "path": root.show(&path),
                 "kind": loaded.kind(),
                 "warnings": loaded.report().warnings
-            }))
+            });
+            plain(with_revision(result, done.revision.as_deref()))
         }
         "edit" => {
             let src = source(root, args)?;
@@ -856,9 +874,9 @@ fn run(
                 .as_ref()
                 .map(|p| folder_in_root(root, p))
                 .unwrap_or_default();
-            let loaded = duck_echo_tools::load_document_value(&doc, &song_files(root, folder))
+            let mut loaded = duck_echo_tools::load_document_value(&doc, &song_files(root, folder))
                 .map_err(|e| e.at(src.arg()))?;
-            if let (true, Some(p)) = (write, &file) {
+            let revision = if let (true, Some(p)) = (write, &file) {
                 // Saved through the project: one Undo step. The edits are
                 // made again on the file's text as it is under the lock, so
                 // a change another program made meanwhile is kept.
@@ -867,7 +885,8 @@ fn run(
                 let format = duck_echo_core::Format::from_path(p);
                 let folder = folder_in_root(root, p);
                 let mut edited = doc.clone();
-                project.apply(std::slice::from_ref(&rel), Who::Agent, None, |texts| {
+                let reads = std::slice::from_ref(&rel);
+                let done = project.apply(reads, Who::Agent, None, |texts| {
                     let Some(text) = &texts[0] else {
                         return Err(arg_error(
                             "path",
@@ -878,7 +897,7 @@ fn run(
                     edited =
                         edit::parse_document(text, format).map_err(|e| e.at("arguments.path"))?;
                     edit::apply_edits(&mut edited, &ops).map_err(|e| e.at("arguments.ops"))?;
-                    duck_echo_tools::load_document_value(
+                    loaded = duck_echo_tools::load_document_value(
                         &edited,
                         &song_files(root, folder.clone()),
                     )
@@ -896,14 +915,18 @@ fn run(
                     })
                 })?;
                 doc = edited;
-            }
-            plain(json!({
+                done.revision
+            } else {
+                None
+            };
+            let result = json!({
                 "ok": true,
                 "recipe": doc,
                 "warnings": loaded.report().warnings,
                 "written": write,
                 "path": file.as_ref().map(|p| root.show(p))
-            }))
+            });
+            plain(with_revision(result, revision.as_deref()))
         }
         "render" => {
             let src = source(root, args)?;

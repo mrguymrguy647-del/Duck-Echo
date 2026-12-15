@@ -84,6 +84,22 @@ pub struct SetTextArgs {
     /// Its whole new text, kept exactly as written (comments too). It must
     /// be a valid recipe or song, of the same kind as the file is now.
     pub text: String,
+    /// The text you started from. Refuse to overwrite a different version.
+    #[serde(
+        default,
+        deserialize_with = "expected_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
+    pub expected_text: Option<String>,
+}
+
+// Only omission opts out of a guard. In particular, an explicit null
+// must never deserialize to None and turn this into an unguarded write.
+fn expected_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d)
+        .map(Some)
+        .map_err(|_| serde::de::Error::custom("`expected_text` must be a string"))
 }
 
 /// One field by its path.
@@ -339,6 +355,26 @@ pub struct SetLoopArgs {
 #[serde(deny_unknown_fields)]
 pub struct NoArgs {}
 
+/// Undo the newest change, optionally checking which edit it is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct UndoArgs {
+    /// Pass the revision returned by your edit. Omit only for global Undo.
+    #[serde(
+        default,
+        deserialize_with = "expected_revision",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
+    pub expected_revision: Option<String>,
+}
+
+fn expected_revision<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d)
+        .map(Some)
+        .map_err(|_| serde::de::Error::custom("`expected_revision` must be a string"))
+}
+
 /// How much of the history to show.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
@@ -584,7 +620,7 @@ pub enum Command {
     #[serde(rename = "ear_status")]
     EarStatus(NoArgs),
     #[serde(rename = "edit_undo")]
-    EditUndo(NoArgs),
+    EditUndo(UndoArgs),
     #[serde(rename = "edit_redo")]
     EditRedo(NoArgs),
     #[serde(rename = "edit_history")]
@@ -616,7 +652,7 @@ fn schema_of<T: JsonSchema>() -> Value {
 }
 
 const UNDO_NOTE: &str =
-    "It becomes one step of the project's shared Undo history (edit_undo takes it back).";
+    "Keep the returned revision for edit_undo's expected_revision. No change means no revision.";
 
 /// Every command, in the order a person meets them.
 pub const TABLE: &[Entry] = &[
@@ -688,12 +724,12 @@ pub const TABLE: &[Entry] = &[
         description: "Take a placed pattern off a track (the pattern itself stays in the song)." },
     Entry { name: "song_set_loop", changes_files: true, schema: schema_of::<SetLoopArgs>,
         description: "Make a song a seamless loop (or not), and set its length in bars." },
-    Entry { name: "edit_undo", changes_files: false, schema: schema_of::<NoArgs>,
-        description: "Undo the newest step of the project's history, whoever made it (a person in the Studio or an agent). It refuses, changing nothing, if a file was changed outside Duck Echo since; that change is then the newest step." },
+    Entry { name: "edit_undo", changes_files: false, schema: schema_of::<UndoArgs>,
+        description: "Pass the revision returned by your edit as expected_revision. If it is no longer newest, nothing is undone. On conflict, review edit_history. Never retry without the guard. Omitting it undoes the newest project step, whoever made it. Outside edits are recorded and stop Undo." },
     Entry { name: "edit_redo", changes_files: false, schema: schema_of::<NoArgs>,
         description: "Redo the step undone last, whoever undid it. Refuses, changing nothing, if a file it would change was changed since." },
     Entry { name: "edit_history", changes_files: false, schema: schema_of::<HistoryArgs>,
-        description: "List the project's history, newest first: each step's number, title, who made it and the files it changed, and the steps waiting for Redo." },
+        description: "List the project's history, newest first: each step's revision, number, title, who made it and the files it changed, and the steps waiting for Redo." },
 ];
 
 /// The table entry for a command name.
@@ -840,7 +876,7 @@ pub fn run(
         Command::FileDuplicate(a) => r.rename(&a.file, &a.to, true)?,
         Command::FileDelete(a) => r.delete(&a.file)?,
         Command::FileRestore(a) => r.restore(&a.file)?,
-        Command::FileSetText(a) => r.set_text(&a.file, &a.text)?,
+        Command::FileSetText(a) => r.set_text(&a.file, &a.text, a.expected_text)?,
         Command::SoundSet(a) => r.edit_doc(&a.file, Kind::Recipe, set_title(&a), |doc| {
             set(doc, &a.path, a.value.clone())
         })?,
@@ -1101,7 +1137,16 @@ pub fn run(
             return Ok(serde_json::to_value(listened).expect("serializes"));
         }
         Command::EarStatus(_) => return crate::ear::status(project.root()),
-        Command::EditUndo(_) => project.undo(by)?,
+        Command::EditUndo(a) => project
+            .undo_if(by, a.expected_revision.as_deref())
+            .map_err(|mut err| {
+                if let ToolError::Failed(issue) = &mut err {
+                    if issue.code == Code::Conflict {
+                        issue.path.insert_str(0, prefix);
+                    }
+                }
+                err
+            })?,
         Command::EditRedo(_) => project.redo(by)?,
         Command::EditHistory(a) => {
             return Ok(
@@ -1684,7 +1729,12 @@ impl Runner<'_, '_> {
             })
     }
 
-    fn set_text(&self, file: &str, text: &str) -> Result<Done, ToolError> {
+    fn set_text(
+        &self,
+        file: &str,
+        text: &str,
+        mut expected: Option<String>,
+    ) -> Result<Done, ToolError> {
         let (rel, format) = self.doc_path("file", file)?;
         self.check(&rel, text)
             .map_err(|e| e.at(&format!("{}text", self.prefix)))?;
@@ -1694,6 +1744,18 @@ impl Runner<'_, '_> {
                 let Some(old) = &texts[0] else {
                     return Err(self.not_found("file", &rel));
                 };
+                // A whole replacement cannot merge concurrent edits.
+                // Even an older caller without a base must not overwrite
+                // a change made while this command waited for the lock.
+                if expected.get_or_insert_with(|| old.clone()) != old {
+                    return Err(ToolError::issue(Issue::error(
+                        Code::Conflict,
+                        format!("{}expected_text", self.prefix),
+                        format!(
+                            "{rel} changed while you were editing. Review the file before saving."
+                        ),
+                    )));
+                }
                 if kind_of(old, format) != new_kind {
                     return Err(bad(
                         self.prefix,
@@ -1799,7 +1861,7 @@ mod tests {
             Command::FileNewSound(FileArgs {
                 file: "a.toml".into(),
             }),
-            Command::EditUndo(NoArgs {}),
+            Command::EditUndo(UndoArgs::default()),
             Command::EditHistory(HistoryArgs::default()),
         ];
         for c in sample {
@@ -1810,6 +1872,15 @@ mod tests {
 
     #[test]
     fn arguments_are_checked_with_paths_and_suggestions() {
+        let err = parse(
+            "file_set_text",
+            &json!({"file": "a.toml", "text": "version = 0", "expected_text": null}),
+            "arguments.",
+        )
+        .unwrap_err()
+        .into_report();
+        assert_eq!(err.errors[0].code, Code::TypeMismatch);
+        assert_eq!(err.errors[0].path, "arguments.expected_text");
         let e = parse(
             "sound_set",
             &json!({"file": "a.toml", "pth": "x"}),

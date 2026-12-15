@@ -947,18 +947,36 @@ Done in Phase 2 step 10 (a person and an agent together):
   Linux.
 * [x] Found in the playtest and fixed: typing saved over an assistant's
   change made meanwhile (now **Keep mine** or **Use theirs**); a new step
-  after an Undo was not noticed (steps are now known by number, time and
-  title).
+  after an Undo was not noticed (the first fix used number, time and
+  title together).
+
+#### Stabilization stage 1, task 1 — shared Undo
+
+* [x] Reproduced the failure on the CLI. After an assistant changed
+  pitch, its unguarded Undo removed the person's newer volume change,
+  even when the volume change was in a different file.
+* [x] Return the edit's own `revision` and check `expected_revision`
+  under the project lock in `duck-echo-tools`. A stale request leaves
+  the files and both history stacks intact. Ctrl+Z, `edit_undo {}` and
+  Redo keep their global behavior. Old steps work without migration.
+* [x] Bind sound and song notification buttons to the displayed edit.
+  Keep unsaved drafts and check the starting text again on a save
+  retry. Keep the existing Keep mine and Use theirs choices.
+* [x] Protect suspended writers with an OS file lock. Previously the
+  ten-second timeout could let a second writer take over a live save.
+* [x] Test real CLI and MCP writers, Studio clicks, reused numbers,
+  slider updates, no-ops, restarts, older histories and outside edits.
+  See [Commands and the shared Undo history](ARCHITECTURE.md#commands-and-the-shared-undo-history).
 
 Lessons for the next builder (step 10):
 
 * **Step numbers come back after an Undo.** The next new step takes the
   undone step's number. Anything that remembers "the steps I have seen"
-  must remember more than the number.
-* **Whole-text saves need a look first.** `file_set_text` writes the
-  text it is given; a command that changes data merges by itself, but
-  typed text does not. Check the file still holds what the typing
-  started from.
+  should remember the revision. A later save during a slider drag
+  changes that revision even though the step number stays the same.
+* **Whole-text saves need the original text.** Pass it to
+  `file_set_text` as `expected_text` so the check covers a concurrent
+  save while the command is waiting for the lock.
 * **A new window settles over its first frames.** egui sizes and centres
   a window over a few frames; a test (or a very quick person) clicking
   at once can miss. The tests let it settle for half a second.

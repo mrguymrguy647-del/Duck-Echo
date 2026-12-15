@@ -47,6 +47,48 @@ fn command(name: &str, args: Value) -> Command {
     commands::parse(name, &args, "").unwrap_or_else(|e| panic!("{name}: {:?}", e.into_report()))
 }
 
+fn run(project: &Project, by: Who, name: &str, args: Value) -> Value {
+    commands::run(project, command(name, args), by, None, "")
+        .unwrap_or_else(|e| panic!("{name}: {:?}", e.into_report()))
+}
+
+fn revision(answer: &Value) -> &str {
+    answer["revision"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| panic!("missing revision in {answer}"))
+}
+
+fn undo(project: &Project, by: Who, expected: &str) {
+    let answer = run(
+        project,
+        by,
+        "edit_undo",
+        json!({"expected_revision": expected}),
+    );
+    assert_eq!(revision(&answer), expected);
+}
+
+/// A stale request must leave both stacks alone, even if the current step
+/// touches the same file or an outside edit is waiting to be noticed.
+fn assert_stale(project: &Project, expected: &str) {
+    let files = snapshot(project.root().dir());
+    let history = project.history_list(100).unwrap();
+    let err = commands::run(
+        project,
+        command("edit_undo", json!({"expected_revision": expected})),
+        Who::Agent,
+        None,
+        "",
+    )
+    .unwrap_err()
+    .into_report();
+    assert_eq!(err.errors[0].code.to_string(), "conflict", "{err:?}");
+    assert_eq!(err.errors[0].path, "expected_revision", "{err:?}");
+    assert_eq!(snapshot(project.root().dir()), files);
+    assert_eq!(project.history_list(100).unwrap(), history);
+}
+
 #[test]
 fn every_command_undone_and_redone_gives_back_the_exact_files() {
     let dir = project_folder("all");
@@ -194,10 +236,12 @@ fn every_command_undone_and_redone_gives_back_the_exact_files() {
     }
 
     let mut snapshots = vec![snapshot(&dir)];
+    let mut revisions = Vec::new();
     for (name, args) in &script {
         let answer = commands::run(&project, command(name, args.clone()), Who::Person, None, "")
             .unwrap_or_else(|e| panic!("{name} {args}: {:?}", e.into_report()));
         assert_eq!(answer["ok"], true, "{name}");
+        revisions.push(revision(&answer).to_owned());
         let now = snapshot(&dir);
         assert_ne!(&now, snapshots.last().unwrap(), "{name} changed nothing");
         snapshots.push(now);
@@ -233,6 +277,9 @@ fn every_command_undone_and_redone_gives_back_the_exact_files() {
     )
     .unwrap();
     assert_eq!(history["steps"].as_array().unwrap().len(), script.len());
+    for (i, expected) in revisions.iter().rev().enumerate() {
+        assert_eq!(revision(&history["steps"][i]), expected);
+    }
 
     // Undo everything, checking each step on the way back.
     for i in (0..script.len()).rev() {
@@ -367,8 +414,11 @@ fn slider_strokes_join_one_step() {
     )
     .unwrap();
     let start = snapshot(&dir);
-    for v in [0.1, 0.2, 0.3, 0.4] {
-        commands::run(
+    let mut revisions = Vec::new();
+    // Drag back to the first value. Even two identical positions in one
+    // stroke are separate writes to the same history step.
+    for v in [0.1, 0.2, 0.3, 0.1] {
+        let answer = commands::run(
             &project,
             command(
                 "sound_set",
@@ -379,24 +429,255 @@ fn slider_strokes_join_one_step() {
             "",
         )
         .unwrap();
+        assert_eq!(answer["step"], 2);
+        revisions.push(revision(&answer).to_owned());
     }
-    let history = commands::run(
-        &project,
-        command("edit_history", json!({})),
-        Who::Person,
-        None,
-        "",
-    )
-    .unwrap();
+    let history = run(&project, Who::Person, "edit_history", json!({}));
     assert_eq!(history["steps"].as_array().unwrap().len(), 2);
-    commands::run(
+    let latest = revisions.pop().unwrap();
+    assert_eq!(revision(&history["steps"][0]), latest);
+    for earlier in revisions {
+        assert_stale(&project, &earlier);
+    }
+    undo(&project, Who::Person, &latest);
+    assert_eq!(snapshot(&dir), start);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn guarded_undo_preserves_a_newer_human_edit_anywhere_in_the_project() {
+    for file in ["coin.toml", "other.toml"] {
+        let dir = project_folder("shared");
+        let root = Root::new(&dir).unwrap();
+        let project = Project::new(&root);
+        for to in ["coin.toml", "other.toml"] {
+            run(
+                &project,
+                Who::Person,
+                "file_copy_from",
+                json!({"from": "preset:coin", "to": to}),
+            );
+        }
+        let start = snapshot(&dir);
+        let pitch = run(
+            &project,
+            Who::Agent,
+            "sound_set",
+            json!({"file": "coin.toml", "path": "layers[0].pitch.start", "value": "C6"}),
+        );
+        let pitched = snapshot(&dir);
+        let volume = run(
+            &project,
+            Who::Person,
+            "sound_set",
+            json!({"file": file, "path": "layers[0].volume", "value": 0.6}),
+        );
+        let both = snapshot(&dir);
+        assert!(both["coin.toml"].contains("start = \"C6\""));
+        assert!(both[file].contains("volume = 0.6"));
+        assert_stale(&project, revision(&pitch));
+
+        // Ordinary Undo still takes back the newest edit. Asking for that
+        // same edit again must leave it available for Redo.
+        run(&project, Who::Person, "edit_undo", json!({}));
+        assert_eq!(snapshot(&dir), pitched);
+        assert_stale(&project, revision(&volume));
+        undo(&project, Who::Agent, revision(&pitch));
+        assert_eq!(snapshot(&dir), start);
+        let history = run(&project, Who::Agent, "edit_history", json!({}));
+        assert_eq!(revision(&history["undone"][0]), revision(&pitch));
+        assert_eq!(revision(&history["undone"][1]), revision(&volume));
+        let redone = run(&project, Who::Person, "edit_redo", json!({}));
+        assert_eq!(revision(&redone), revision(&pitch));
+        assert_eq!(snapshot(&dir), pitched);
+        let redone = run(&project, Who::Person, "edit_redo", json!({}));
+        assert_eq!(revision(&redone), revision(&volume));
+        assert_eq!(snapshot(&dir), both);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn reusing_a_step_number_for_the_exact_same_edit_after_restart_is_safe() {
+    let dir = project_folder("reuse");
+    let args = json!({"file": "a.toml"});
+    let old = {
+        let root = Root::new(&dir).unwrap();
+        let project = Project::new(&root);
+        let made = run(&project, Who::Agent, "file_new_sound", args.clone());
+        undo(&project, Who::Agent, revision(&made));
+        assert!(snapshot(&dir).is_empty());
+        assert_stale(&project, revision(&made)); // Empty Undo stack, pending Redo.
+        made
+    };
+    let root = Root::new(&dir).unwrap();
+    let project = Project::new(&root);
+    let new = run(&project, Who::Agent, "file_new_sound", args);
+    assert_eq!(new["step"], old["step"]);
+    assert_ne!(revision(&new), revision(&old));
+    assert_stale(&project, revision(&old));
+    let reopened = Root::new(&dir).unwrap();
+    let project = Project::new(&reopened);
+    let history = run(&project, Who::Agent, "edit_history", json!({}));
+    assert_eq!(revision(&history["steps"][0]), revision(&new));
+    assert_eq!(history["undone"], json!([]));
+    undo(&project, Who::Agent, revision(&new));
+    assert!(snapshot(&dir).is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_no_op_has_no_revision_and_bad_guards_never_mean_ordinary_undo() {
+    let dir = project_folder("bad-guard");
+    let root = Root::new(&dir).unwrap();
+    let project = Project::new(&root);
+    run(
         &project,
-        command("edit_undo", json!({})),
         Who::Person,
-        None,
-        "",
+        "file_new_sound",
+        json!({"file": "a.toml"}),
+    );
+    let args = json!({"file": "a.toml", "path": "layers[0].volume", "value": 0.6});
+    run(&project, Who::Person, "sound_set", args.clone());
+    let history = project.history_list(10).unwrap();
+    let files = snapshot(&dir);
+    let unchanged = run(&project, Who::Agent, "sound_set", args);
+    assert!(unchanged["step"].is_null());
+    assert!(unchanged["revision"].is_null());
+    for invalid in [
+        Value::Null,
+        json!(2),
+        json!(false),
+        json!(""),
+        json!("  "),
+        json!("2"),
+    ] {
+        let code = if invalid.is_string() {
+            "conflict"
+        } else {
+            "type_mismatch"
+        };
+        let args = json!({"expected_revision": invalid});
+        let err = commands::parse("edit_undo", &args, "arguments.")
+            .and_then(|cmd| commands::run(&project, cmd, Who::Agent, None, "arguments."))
+            .unwrap_err()
+            .into_report();
+        assert_eq!(err.errors[0].code.to_string(), code, "{err:?}");
+        assert_eq!(err.errors[0].path, "arguments.expected_revision", "{err:?}");
+        assert_eq!(project.history_list(10).unwrap(), history);
+        assert_eq!(snapshot(&dir), files);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn even_a_legacy_whole_text_save_cannot_write_over_a_change_during_lock_wait() {
+    let dir = project_folder("typing");
+    let root = Root::new(&dir).unwrap();
+    let project = Project::new(&root);
+    let coin = duck_echo_tools::presets::get("coin").unwrap().source;
+    let file = dir.join("coin.toml");
+    std::fs::write(&file, coin).unwrap();
+    let history = dir.join(".duck-echo");
+    std::fs::create_dir(&history).unwrap();
+    let marker = history.join("lock");
+    std::fs::write(&marker, "").unwrap();
+    let draft = format!("{coin}\n# typed in Studio\n");
+    let other = format!("{coin}\n# saved meanwhile\n");
+    let save = command("file_set_text", json!({"file":"coin.toml", "text":draft}));
+    let err = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| commands::run(&project, save, Who::Person, None, ""));
+        // On a fresh project this file appears after the first plan.
+        // The legacy marker keeps the command from committing it yet.
+        let started = std::time::Instant::now();
+        while !history.join("writer").exists() && !writer.is_finished() {
+            assert!(started.elapsed().as_secs() < 8);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::fs::write(&file, &other).unwrap();
+        std::fs::remove_file(marker).unwrap();
+        writer.join().unwrap().unwrap_err().into_report()
+    });
+    assert_eq!(err.errors[0].code.to_string(), "conflict");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), other);
+    assert!(project.history_list(10).unwrap().steps.is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_matching_guard_still_checks_for_outside_changes() {
+    let dir = project_folder("guard-outside");
+    let root = Root::new(&dir).unwrap();
+    let project = Project::new(&root);
+    let made = run(
+        &project,
+        Who::Person,
+        "file_new_sound",
+        json!({"file": "a.toml"}),
+    );
+    let renamed = run(
+        &project,
+        Who::Agent,
+        "file_rename",
+        json!({"file": "a.toml", "to": "b.toml"}),
+    );
+    let before = snapshot(&dir);
+    std::fs::write(
+        dir.join("b.toml"),
+        format!("{}\n# by hand\n", before["b.toml"]),
     )
     .unwrap();
-    assert_eq!(snapshot(&dir), start);
+    let changed = snapshot(&dir);
+    assert_stale(&project, revision(&made));
+    let cmd = command(
+        "edit_undo",
+        json!({"expected_revision": revision(&renamed)}),
+    );
+    commands::run(&project, cmd, Who::Agent, None, "").unwrap_err();
+    assert_eq!(snapshot(&dir), changed);
+    let history = run(&project, Who::Agent, "edit_history", json!({}));
+    assert_eq!(history["steps"][0]["by"], "outside");
+    assert_eq!(revision(&history["steps"][1]), revision(&renamed));
+    assert_stale(&project, revision(&renamed));
+    undo(&project, Who::Person, revision(&history["steps"][0]));
+    assert_eq!(snapshot(&dir), before);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn old_undo_and_redo_files_without_revisions_work_after_reopening() {
+    let dir = project_folder("legacy");
+    let history = dir.join(".duck-echo/history");
+    std::fs::create_dir_all(history.join("undone")).unwrap();
+    let coin = duck_echo_tools::presets::get("coin").unwrap().source;
+    let edited = format!("{coin}\n# by hand\n");
+    std::fs::write(dir.join("coin.toml"), coin).unwrap();
+    let made = json!({
+        "title": "Copy coin", "by": "person", "time": 123,
+        "files": [{"path": "coin.toml", "before": null, "after": coin}]
+    });
+    let changed = json!({
+        "title": "Edit the text of coin.toml", "by": "agent", "time": 123,
+        "files": [{"path": "coin.toml", "before": coin, "after": edited}]
+    });
+    std::fs::write(history.join("000001.json"), made.to_string()).unwrap();
+    std::fs::write(history.join("undone/000002.json"), changed.to_string()).unwrap();
+    let old = {
+        let root = Root::new(&dir).unwrap();
+        run(&Project::new(&root), Who::Agent, "edit_history", json!({}))
+    };
+    let root = Root::new(&dir).unwrap();
+    let project = Project::new(&root);
+    let first = revision(&old["steps"][0]);
+    let second = revision(&old["undone"][0]);
+    assert_stale(&project, second);
+    undo(&project, Who::Person, first);
+    assert!(snapshot(&dir).is_empty());
+    run(&project, Who::Person, "edit_redo", json!({}));
+    assert_eq!(run(&project, Who::Agent, "edit_history", json!({})), old);
+    run(&project, Who::Person, "edit_redo", json!({}));
+    assert_eq!(snapshot(&dir)["coin.toml"], edited);
+    undo(&project, Who::Agent, second);
+    assert_eq!(snapshot(&dir)["coin.toml"], coin);
     std::fs::remove_dir_all(&dir).ok();
 }

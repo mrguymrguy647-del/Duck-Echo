@@ -1008,6 +1008,99 @@ fn cli_analyze_extras_and_error_codes() {
 }
 
 #[test]
+fn cli_guarded_undo_preserves_a_persons_volume_in_do_and_run() {
+    use serde_json::{json, Value};
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli_guarded_undo");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |args: &[&str], success: bool| -> Value {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_duck-echo"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), success, "{args:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let listing = run(&["commands", "--json"], true);
+    let undo = listing
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "edit_undo")
+        .unwrap();
+    assert_eq!(
+        undo["arguments"]["properties"]["expected_revision"]["type"],
+        "string"
+    );
+
+    let file = dir.join("coin.toml");
+    run(
+        &[
+            "do",
+            "file_copy_from",
+            r#"{"from":"preset:coin","to":"coin.toml"}"#,
+        ],
+        true,
+    );
+    let original = std::fs::read(&file).unwrap();
+    let pitch = run(
+        &[
+            "do",
+            "sound_set",
+            r#"{"file":"coin.toml","path":"layers[0].pitch.start","value":"C6"}"#,
+            "--by",
+            "agent",
+        ],
+        true,
+    );
+    assert!(pitch["revision"].is_string());
+    let pitched = std::fs::read(&file).unwrap();
+    let volume = run(
+        &[
+            "do",
+            "sound_set",
+            r#"{"file":"coin.toml","path":"layers[0].volume","value":0.6}"#,
+        ],
+        true,
+    );
+    let both = std::fs::read(&file).unwrap();
+    assert_ne!(both, pitched);
+    let history = run(&["do", "edit_history"], true);
+    assert_eq!(history["steps"][0]["revision"], volume["revision"]);
+    assert_eq!(history["steps"][1]["revision"], pitch["revision"]);
+
+    let guard = json!({"expected_revision": pitch["revision"]}).to_string();
+    let stale = run(&["do", "edit_undo", &guard, "--by", "agent"], false);
+    assert_eq!(stale["errors"][0]["code"], "conflict");
+    assert_eq!(stale["errors"][0]["path"], "arguments.expected_revision");
+    let bad = run(&["do", "edit_undo", r#"{"expected_revision":null}"#], false);
+    assert_eq!(bad["errors"][0]["code"], "type_mismatch");
+    let script = json!([
+        {"do":"edit_history"},
+        {"do":"edit_undo", "expected_revision":pitch["revision"]},
+        {"do":"edit_redo"}
+    ]);
+    std::fs::write(dir.join("undo.json"), script.to_string()).unwrap();
+    let stale = run(&["run", "undo.json", "--by", "agent"], false);
+    assert_eq!(stale["errors"][0]["code"], "conflict");
+    assert_eq!(stale["errors"][0]["path"], "script[1].expected_revision");
+    assert_eq!(run(&["do", "edit_history"], true), history);
+    assert_eq!(std::fs::read(&file).unwrap(), both);
+
+    // A person can still undo globally. The saved guard now matches.
+    run(&["do", "edit_undo"], true);
+    assert_eq!(std::fs::read(&file).unwrap(), pitched);
+    run(&["do", "edit_undo", &guard, "--by", "agent"], true);
+    assert_eq!(std::fs::read(&file).unwrap(), original);
+    run(&["do", "edit_redo"], true);
+    assert_eq!(std::fs::read(&file).unwrap(), pitched);
+    run(&["run", "undo.json", "--by", "agent"], true);
+    assert_eq!(std::fs::read(&file).unwrap(), pitched);
+}
+
+#[test]
 fn checked_in_song_schema_is_current() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/song.schema.json");
     let on_disk = std::fs::read_to_string(&path).expect("schema file");

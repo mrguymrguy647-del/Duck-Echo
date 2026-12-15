@@ -31,6 +31,8 @@ pub const NOTE_TIME: Duration = Duration::from_secs(3);
 /// A change someone else made to the open file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Visit {
+    /// The exact change named in the note, for its Undo button.
+    pub revision: String,
     /// Who made it.
     pub by: Who,
     /// What the note says.
@@ -48,15 +50,10 @@ impl Visit {
 
 /// What the Studio has seen of the history.
 ///
-/// A step is known by its number, time and title together: after an
-/// Undo the next new step takes the undone step's number again.
+/// A step number can be reused after Undo or updated by a slider drag.
 #[derive(Debug, Clone, Default)]
 pub struct Watch {
-    seen: std::collections::BTreeSet<(u64, u64, String)>,
-}
-
-fn identity(step: &HistoryLine) -> (u64, u64, String) {
-    (step.step, step.time, step.title.clone())
+    seen: std::collections::BTreeSet<String>,
 }
 
 impl Watch {
@@ -67,7 +64,7 @@ impl Watch {
             .map(|l| l.steps)
             .unwrap_or_default();
         Watch {
-            seen: steps.iter().map(identity).collect(),
+            seen: steps.into_iter().map(|s| s.revision).collect(),
         }
     }
 
@@ -80,10 +77,10 @@ impl Watch {
         let steps = project.history_list(SEEN).ok()?.steps;
         let theirs: Vec<&HistoryLine> = steps
             .iter()
-            .filter(|s| !self.seen.contains(&identity(s)))
+            .filter(|s| !self.seen.contains(&s.revision))
             .filter(|s| s.by != Who::Person && s.files.iter().any(|f| f == rel))
             .collect();
-        self.seen = steps.iter().map(identity).collect();
+        self.seen = steps.iter().map(|s| s.revision.clone()).collect();
         let newest = theirs.first()?;
         let more = theirs.len() - 1;
         let what = match newest.by {
@@ -96,6 +93,7 @@ impl Watch {
             n => format!(" (and {n} more changes)"),
         };
         Some(Visit {
+            revision: newest.revision.clone(),
             by: newest.by,
             text: format!("{}: {what}{and_more}", newest.who),
             since: now,
@@ -118,13 +116,16 @@ pub fn note(ui: &mut egui::Ui, visit: &Visit) -> bool {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&visit.text).strong());
-                if ui
-                    .button("Undo")
-                    .on_hover_text("Take this change back (Ctrl+Z)")
-                    .clicked()
-                {
-                    undo = true;
-                }
+                // A new note between pressing and releasing the mouse
+                // must never inherit the click on its predecessor.
+                ui.push_id(&visit.revision, |ui| {
+                    undo = ui
+                        .button("Undo")
+                        .on_hover_text(
+                            "Take this change back if it is still the newest in History.",
+                        )
+                        .clicked();
+                });
             });
         });
     undo
@@ -241,17 +242,17 @@ mod tests {
             "{}",
             visit.text
         );
-        // The person undoes the newest; the next step takes its number
-        // again, and is still noticed.
+        // Undo and repeat the same edit between looks. The new step
+        // shares its number, author and title with the previous one.
         run(&root, Who::Person, "edit_undo", json!({}));
-        let _ = watch.changed(&root, "coin.toml", now);
         run(
             &root,
             Who::Agent,
             "sound_set",
-            json!({"file": "coin.toml", "path": "layers[0].duty", "value": 0.7}),
+            json!({"file": "coin.toml", "path": "layers[0].duty", "value": 0.6}),
         );
-        assert!(watch.changed(&root, "coin.toml", now).is_some());
+        let repeated = watch.changed(&root, "coin.toml", now).unwrap();
+        assert_ne!(repeated.revision, visit.revision);
         // A text editor: recorded as a step of its own, and noted.
         let text = std::fs::read_to_string(dir.join("coin.toml")).unwrap();
         std::fs::write(dir.join("coin.toml"), text + "# by hand\n").unwrap();

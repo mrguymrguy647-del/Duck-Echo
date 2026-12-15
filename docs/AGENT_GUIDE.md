@@ -24,7 +24,8 @@ Never write a sound from nothing, and never change many things at once.
    changes in the file: a person's comments and layout stay.
    A person may have the same file open in Duck Echo Studio: they see
    your change within a second, with your step's title, and can undo it.
-   `edit_history` shows their steps as "You".
+   Save the `revision` returned by your edit. `edit_history` shows a
+   person's steps as "You".
 4. **Render.** `render` with the file as `path` and an `output` such as
    `sfx/coin.wav` (`recipe` is only for a recipe written inline). The
    result already holds the analysis. Next to the WAV it writes
@@ -47,7 +48,8 @@ Never write a sound from nothing, and never change many things at once.
    `analyze` both and read `onsets` and `pitch_track`. To keep a "before"
    to compare with, `render` it to a second file (`sfx/coin_before.wav`)
    first.
-7. Keep the change, or take it back with `edit_undo`. Go back to step 3.
+7. Keep the change, or pass its `revision` to `edit_undo` as
+   `expected_revision`. On `conflict`, stop and review History.
 
 Every failed call returns `{ok: false, errors: [...]}`. Each error has
 a `code`, a `path` (the field at fault, such as `layers[0].volume`, or
@@ -598,15 +600,23 @@ not questions.
 
 ## Undo, and working beside a person
 
-Every change you make to a file of the project (`create`, `edit`, and
-the commands such as `sound_set`, `sound_add_layer` or `song_add_note`;
-not `game_send`, which writes into the game) is one step of the project's
-Undo history, shared with the person in Duck Echo Studio.
-`edit_undo` takes back the newest step, whoever made it, so check
-`edit_history` first: it lists each step with who made it (`You`, `AI
-assistant` or `Outside Duck Echo`). If a call says a file "kept changing",
-the person was saving it at that moment; nothing was changed, so read the
-file again and retry.
+Every change to a project file through `create`, `edit` or a command
+such as `sound_set` or `song_add_note` enters one shared history.
+Keep the `revision` string from the reply to **your own change**.
+If the file stayed the same, there is no revision and nothing to undo.
+`game_send` writes into the game and has no project Undo step.
+
+To undo your pitch change, call `edit_undo` with
+`{"expected_revision":"<revision from your pitch edit>"}`. If someone
+changed the volume or saved another file in the meantime, you get
+`conflict` and both edits stay. Review `edit_history` with the person.
+Never retry with the newest revision or omit the guard. Plain
+`edit_undo {}` acts like Ctrl+Z and can undo someone else's work.
+Reading History first cannot prevent another save between calls.
+
+Prefer changing individual fields. If you must replace the entire file
+with `file_set_text`, pass the exact original text as `expected_text`.
+If it changed, re-read the file and reconcile the edits before saving.
 
 ## Where to read more
 

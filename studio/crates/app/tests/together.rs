@@ -15,10 +15,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use duck_echo_tools::root::Root;
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
+use studio_app::editor::TYPING_PAUSE;
 use studio_app::settings::Settings;
 use studio_app::{AppMenu, StudioApp, theme};
 
@@ -171,6 +173,23 @@ fn coin(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("Duck Echo").join("coin.toml")).unwrap()
 }
 
+/// The note and the top bar both have an Undo button.
+fn note_button<'a>(
+    harness: &'a Harness<'static, StudioApp>,
+    label: &str,
+) -> egui_kittest::Node<'a> {
+    let note = harness.get_by_label_contains(label);
+    harness
+        .query_all_by_label("Undo")
+        .rfind(|n| (n.rect().center().y - note.rect().center().y).abs() < 15.0)
+        .expect("Undo in the note")
+}
+
+fn undo_in_note(harness: &mut Harness<'static, StudioApp>, label: &str) {
+    note_button(harness, label).click();
+    harness.run_steps(3);
+}
+
 #[test]
 fn a_person_and_an_ai_assistant_edit_the_same_sound() {
     let dir = folder("sound");
@@ -205,7 +224,7 @@ fn a_person_and_an_ai_assistant_edit_the_same_sound() {
     // The person moves a slider meanwhile: one step, the person's.
     {
         let app = harness.state_mut();
-        let root = duck_echo_tools::root::Root::new(&project).unwrap();
+        let root = Root::new(&project).unwrap();
         let editor = app.editor.as_mut().unwrap();
         let now = Instant::now();
         editor
@@ -226,6 +245,21 @@ fn a_person_and_an_ai_assistant_edit_the_same_sound() {
     assert_eq!(history["steps"][0]["who"], "You", "{history}");
     assert_eq!(history["steps"][1]["who"], "AI assistant", "{history}");
 
+    // Undo beside the older decay change must leave the person's slider
+    // where it is. The keyboard still acts on the newest project step.
+    undo_in_note(&mut harness, "AI assistant: Set layers[0].envelope.decay");
+    assert!(harness.state().note_is_problem);
+    harness.get_by_label_contains("Review History");
+    assert_eq!(coin(&dir), text);
+    assert_eq!(assistant.call("edit_history", json!({})), history);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run_steps(3);
+    assert!(coin(&dir).contains("decay = 0.5"));
+    assert!(!coin(&dir).contains("volume = 0.6"));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+    harness.run_steps(3);
+    assert_eq!(coin(&dir), text);
+
     // History in the Studio lists the assistant's step.
     harness.get_by_label("History").click();
     harness.run_steps(2);
@@ -244,13 +278,7 @@ fn a_person_and_an_ai_assistant_edit_the_same_sound() {
             .as_ref()
             .is_some_and(|e| e.text.contains("\"A5\""))
     });
-    let note = harness.get_by_label_contains("AI assistant: Set layers[0].pitch.start");
-    let undo = harness
-        .query_all_by_label("Undo")
-        .rfind(|n| (n.rect().center().y - note.rect().center().y).abs() < 15.0)
-        .expect("Undo in the note");
-    undo.click();
-    harness.run_steps(3);
+    undo_in_note(&mut harness, "AI assistant: Set layers[0].pitch.start");
     let text = coin(&dir);
     assert!(
         text.contains("\"B5\"") && !text.contains("\"A5\""),
@@ -283,6 +311,92 @@ fn a_person_and_an_ai_assistant_edit_the_same_sound() {
 }
 
 #[test]
+fn a_note_never_saves_or_discards_the_persons_typing() {
+    for (case, draft) in [("pending", "# still typing\n"), ("invalid", "[")] {
+        let dir = folder(case);
+        let project = dir.join("Duck Echo");
+        let root = Root::new(&project).unwrap();
+        let mut harness = harness(&dir);
+        harness.state_mut().make_copy("preset:coin", "coin");
+        harness.state_mut().open_sound("coin.toml");
+        let mut assistant = Assistant::start(&project);
+        assistant.call(
+            "sound_set",
+            json!({"file":"coin.toml", "path":"layers[0].pitch.start", "value":"A5"}),
+        );
+        let saved = coin(&dir);
+        let history = assistant.call("edit_history", json!({}));
+        let editor = harness.state_mut().editor.as_mut().unwrap();
+        editor.reload(&root);
+        let mine = format!("{saved}\n{draft}");
+        editor.text = mine.clone();
+        let now = Instant::now();
+        if case == "invalid" {
+            editor.typed(now);
+            assert!(!editor.works());
+            // The save timer has stopped, but the draft still matters.
+            editor.tick(&root, now + TYPING_PAUSE);
+        } else {
+            // Keep the timer pending even on a slow test machine.
+            editor.typed(now + Duration::from_secs(60));
+            assert!(editor.works());
+        }
+        harness.run_steps(3);
+        undo_in_note(&mut harness, "AI assistant: Set layers[0].pitch.start");
+        assert!(harness.state().note_is_problem);
+        assert_eq!(harness.state().editor.as_ref().unwrap().text, mine);
+        assert_eq!(coin(&dir), saved);
+        assert_eq!(assistant.call("edit_history", json!({})), history);
+
+        // An automatic refresh must leave even an invalid draft alone.
+        assistant.call(
+            "sound_set",
+            json!({"file":"coin.toml", "path":"layers[0].volume", "value":0.6}),
+        );
+        let editor = harness.state_mut().editor.as_mut().unwrap();
+        editor.tick(&root, now + TYPING_PAUSE * 3);
+        assert_eq!(editor.text, mine);
+        assert!(coin(&dir).contains("volume = 0.6"));
+        drop(assistant);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn replacing_an_outside_change_note_during_a_click_never_undoes_the_new_change() {
+    let dir = folder("held");
+    let root = Root::new(&dir.join("Duck Echo")).unwrap();
+    let mut harness = harness(&dir);
+    harness.state_mut().make_copy("preset:coin", "coin");
+    harness.state_mut().open_sound("coin.toml");
+    let file = root.dir().join("coin.toml");
+    let first = coin(&dir) + "# first\n";
+    std::fs::write(&file, &first).unwrap();
+    harness.state_mut().editor.as_mut().unwrap().reload(&root);
+    harness.run_steps(3);
+    let label = "changed by another program";
+    let pos = note_button(&harness, label).rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    harness.hover_at(pos);
+    harness.event(button(true));
+    harness.step();
+    let second = first.clone() + "# second\n";
+    std::fs::write(&file, &second).unwrap();
+    harness.state_mut().editor.as_mut().unwrap().reload(&root);
+    harness.event(button(false));
+    harness.run_steps(3);
+    assert_eq!(coin(&dir), second);
+    undo_in_note(&mut harness, label);
+    assert_eq!(coin(&dir), first);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn an_assistant_adds_a_note_to_the_open_song() {
     let dir = folder("song");
     let project = dir.join("Duck Echo");
@@ -294,10 +408,21 @@ fn an_assistant_adds_a_note_to_the_open_song() {
     harness.state_mut().open_song("duck_craft_day.toml");
     harness.run_steps(3);
     let mut assistant = Assistant::start(&project);
+    let song = project.join("duck_craft_day.toml");
+    let original = std::fs::read_to_string(&song).unwrap();
     assistant.call(
         "song_add_note",
         json!({"file": "duck_craft_day.toml", "track": "keys", "bar": 2, "beat": 3, "note": "A5"}),
     );
+    // Before the Studio even sees the new note, a different file changes.
+    // The banner must refer to the song step, not the newest project step.
+    assistant.call(
+        "file_copy_from",
+        json!({"from": "preset:coin", "to": "coin.toml"}),
+    );
+    let after = std::fs::read_to_string(&song).unwrap();
+    let other = coin(&dir);
+    let history = assistant.call("edit_history", json!({}));
     until(&mut harness, "the assistant's note", |app| {
         app.song_view.as_ref().is_some_and(|v| {
             v.lanes[2]
@@ -311,6 +436,25 @@ fn an_assistant_adds_a_note_to_the_open_song() {
     harness.get_by_label("History").click();
     harness.run_steps(2);
     assert!(harness.query_all_by_label("AI assistant").count() >= 1);
+    undo_in_note(&mut harness, "AI assistant: Add note A5 to keys in bar 2");
+    assert!(harness.state().note_is_problem);
+    assert_eq!(std::fs::read_to_string(&song).unwrap(), after);
+    assert_eq!(coin(&dir), other);
+    assert_eq!(assistant.call("edit_history", json!({})), history);
+
+    // A fresh note can still undo the exact change it advertises.
+    assistant.call(
+        "song_set",
+        json!({"file":"duck_craft_day.toml", "path":"tempo", "value":100}),
+    );
+    until(&mut harness, "the tempo change", |app| {
+        app.song_view.as_ref().unwrap().visit.is_some()
+    });
+    undo_in_note(&mut harness, "AI assistant: Set tempo");
+    assert!(!harness.state().note_is_problem);
+    assert_ne!(original, after);
+    assert_eq!(std::fs::read_to_string(&song).unwrap(), after);
+    assert_eq!(coin(&dir), other);
     drop(assistant);
     std::fs::remove_dir_all(&dir).ok();
 }
