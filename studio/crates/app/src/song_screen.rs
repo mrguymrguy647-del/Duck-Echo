@@ -141,7 +141,7 @@ impl StudioApp {
                 |app, update| {
                     // A save submitted during this poll has its own refresh.
                     if !app.song_view.as_ref().is_some_and(|v| v.edits.saving()) {
-                        app.accept_song_update(update);
+                        app.accept_song_update(update, false);
                     }
                 },
             );
@@ -151,6 +151,7 @@ impl StudioApp {
     pub(crate) fn accept_song_update(
         &mut self,
         update: Result<crate::song_view::SongUpdate, String>,
+        keep_volume: bool,
     ) {
         match update {
             Ok(update) => {
@@ -158,10 +159,19 @@ impl StudioApp {
                     self.undo_title = list.steps.first().map(|s| s.title.clone());
                     self.redo_title = list.undone.first().map(|s| s.title.clone());
                 }
-                if let (Some(view), Some(root)) = (&mut self.song_view, &self.root)
-                    && view.install(root, update)
-                {
-                    self.song_heard_again();
+                if let (Some(view), Some(root)) = (&mut self.song_view, &self.root) {
+                    let dragging = view.volume_drag.is_some();
+                    let changed = view.install(root, update, keep_volume);
+                    if dragging && view.volume_drag.is_none() {
+                        self.storage.intent = None;
+                        self.warn(
+                            "The song changed during your volume drag. Review the unsaved value."
+                                .into(),
+                        );
+                    }
+                    if changed {
+                        self.song_heard_again();
+                    }
                 }
             }
             Err(why) => self.block_project(why),
@@ -622,15 +632,20 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
                 _ => requested,
             };
             let response = ui
-                .add(
-                    egui::DragValue::new(&mut volume)
-                        .range(0.0..=2.0)
-                        .speed(0.01)
-                        .prefix("volume ")
-                        .max_decimals(2),
-                )
-                .on_hover_text("Drag or type the track's volume");
-            if response.dragged() {
+                .push_id(view.volume_generation, |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut volume)
+                            .range(0.0..=2.0)
+                            .speed(0.01)
+                            .prefix("volume ")
+                            .max_decimals(2),
+                    )
+                    .on_hover_text("Drag or type the track's volume")
+                })
+                .inner;
+            // A stationary long press can count as a drag in egui. There
+            // is no value to rescue until the control actually changes.
+            if response.dragged() && response.changed() {
                 view.volume_drag = Some((t, volume));
             }
             let done = response.drag_stopped() || (response.changed() && !response.dragged());

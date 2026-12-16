@@ -63,7 +63,7 @@ impl SongEdits {
         }
     }
 
-    fn remember(&mut self, actions: impl Iterator<Item = Action>) {
+    pub(crate) fn remember(&mut self, actions: impl Iterator<Item = Action>) {
         // The UI pauses further editing while this bounded list is shown.
         let mut lines: Vec<_> = actions
             .map(|((_, args), label)| format!("{label}\t{args}"))
@@ -184,7 +184,6 @@ impl StudioApp {
             return;
         };
         let keep_drag = local && preserves_indexes(edit);
-        let drag = keep_drag.then_some(view.volume_drag).flatten();
         match result {
             Ok(revision) => {
                 let message = message.clone();
@@ -203,14 +202,13 @@ impl StudioApp {
             }
             Err(why) => self.stop_song_edits(why),
         }
-        self.accept_song_update(update);
-        if let Some(view) = &mut self.song_view {
-            if let Some(drag) = drag {
-                view.volume_drag = Some(drag);
-            }
-            if view.edits.saving() {
-                self.save_next_song_edit();
-            }
+        self.accept_song_update(update, keep_drag);
+        if self
+            .song_view
+            .as_ref()
+            .is_some_and(|view| view.edits.saving())
+        {
+            self.save_next_song_edit();
         }
     }
 }

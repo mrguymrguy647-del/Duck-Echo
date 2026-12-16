@@ -1013,6 +1013,16 @@ Done in Phase 2 step 10 (a person and an agent together):
 * [ ] Repeat the [rapid timeline checks](PERFORMANCE.md#rapid-timeline-checks)
   on Windows with locked dependencies and physical playback.
 
+#### Stabilization stage 1, task 3.2 — held track volume
+
+* [x] Reproduce the wrong-track and competing-volume writes in full
+  Studio with a held pointer and a real watcher refresh.
+* [x] Cancel stale drags, retain the original track and value for retry,
+  and preserve verified local replies. Cover direct file changes, track
+  changes, tempo, release timing, a stationary press and fresh input.
+* [ ] Repeat the [held volume checks](PERFORMANCE.md#held-volume-checks)
+  in native Windows Studio on a disposable project.
+
 Lessons for the next builder (step 10):
 
 * **Step numbers come back after an Undo.** The next new step takes the

@@ -128,3 +128,22 @@ cargo test --locked --manifest-path studio/Cargo.toml -p studio_app --lib storag
    the new file and History. Copy any unsaved values before dismissing
    the warning. Verify the track by name before reapplying changes.
    A conflict must leave a pending Home, close or Undo cancelled.
+
+## Held volume checks
+
+Run the `rapid_timeline` command above with the locked Windows build.
+For a manual check, open a disposable song with lead first at 1.00
+and bass second at 0.25. Use a second client for the agent edits.
+
+1. Drag lead to 0.50 and hold. Have the agent swap the tracks. Wait
+   for the new order to appear, then move farther and release.
+2. Check that the unsaved changes panel names lead and 0.50. Copy
+   the value and dismiss the warning. Reopen the song. Bass should
+   remain at 0.25 and lead at 1.00. The only new History entry should
+   be the agent's edit. Try a fresh drag on lead.
+3. Repeat from the original project with the agent setting lead to
+   0.35 or changing just the tempo. Both edits must survive. Studio
+   cancels the old drag even for tempo. A fresh drag should save once.
+4. Repeat without moving after refresh. Then try releasing before the
+   watcher refreshes but after the agent writes. In the latter case
+   the save should report a conflict and retain the released value.

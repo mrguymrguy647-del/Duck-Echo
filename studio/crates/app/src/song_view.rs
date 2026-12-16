@@ -497,6 +497,9 @@ pub struct SongView {
     pub clip_drag: Option<ClipDrag>,
     /// A track volume being dragged: the track and the value shown.
     pub volume_drag: Option<(usize, f32)>,
+    // egui keeps pointer capture and the precise value by widget ID.
+    // A replacement document must not inherit either from the old row.
+    pub(crate) volume_generation: u64,
     /// Where a right-click on a lane happened: its track and beat (for
     /// "Place pattern" in the menu that opens).
     pub menu_at: Option<(usize, f64)>,
@@ -577,6 +580,7 @@ impl SongView {
             note_drag: None,
             clip_drag: None,
             volume_drag: None,
+            volume_generation: 0,
             menu_at: None,
             history_open: false,
             watch: Watch::from_steps(&history),
@@ -639,11 +643,22 @@ impl SongView {
         Arc::ptr_eq(&self.text, text)
     }
 
-    pub(crate) fn install(&mut self, root: &Root, update: SongUpdate) -> bool {
+    pub(crate) fn install(&mut self, root: &Root, update: SongUpdate, keep_volume: bool) -> bool {
         if !self.showing(&update.previous) {
             return false;
         }
         self.looked_at = Instant::now();
+        if !keep_volume && (update.change.is_some() || update.gone) {
+            self.volume_generation = self.volume_generation.wrapping_add(1);
+            if let Some((track, value)) = self.volume_drag.take() {
+                let name = &self.lanes[track].name;
+                let edit = crate::song_edit::set_volume(&self.rel, track, value);
+                let label = format!(
+                    "Cancelled volume drag on {name} at {value:.2}. Check the track and try again."
+                );
+                self.edits.remember(std::iter::once((edit, label)));
+            }
+        }
         self.gone = update.gone;
         if let Some(list) = update.history {
             self.history = list.steps;
@@ -656,7 +671,6 @@ impl SongView {
         self.selected = None;
         self.clip_drag = None;
         self.note_drag = None;
-        self.volume_drag = None;
         self.menu_at = None;
         self.text = text;
         let playable = loaded.is_ok();
@@ -705,7 +719,7 @@ impl SongView {
 
     fn read_now(&mut self, root: &Root, force: bool) -> bool {
         match self.request().read(root, force) {
-            Ok(update) => self.install(root, update),
+            Ok(update) => self.install(root, update, false),
             Err(why) => {
                 self.watch.recovery_problem = Some(why);
                 false
@@ -871,10 +885,10 @@ notes = [{{ beat = 0, note = "E5" }}]
         view.toggle_mute(0);
         view.toggle_solo(0);
         view.zoom = 1.5;
-        assert!(view.install(&root, newer));
+        assert!(view.install(&root, newer, false));
         write(303);
         assert!(view.reload(&root));
-        assert!(!view.install(&root, stale));
+        assert!(!view.install(&root, stale, false));
         assert_eq!(view.loaded.as_ref().unwrap().0.tempo, 303.0);
         assert!(view.muted.contains(&0) && view.solo.contains(&0));
         assert_eq!(view.zoom, 1.5);

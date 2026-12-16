@@ -802,6 +802,22 @@ appears during blocked recovery. This avoids blindly replaying old
 indexes after a track move or deletion. No pending inputs persist
 through forced process termination.
 
+**Volume drags across a refresh.** A held pointer has no queued
+command yet. egui remembers the pointer and precise value by widget
+ID. A lane number can start referring to another instrument when the
+watcher refreshes the song. Clearing `volume_drag` alone lets the old
+pointer resume on that row.
+
+The watcher keeps running. When changed text or a missing song arrives,
+`SongView::install` gives the volume widgets a new ID generation. An
+active edit stops at the last value seen on the old track. Studio shows
+that name and value in the unsaved changes panel and cancels any pending
+navigation or Undo. A stationary press has no value to rescue. Only a
+verified local reply that preserves indexes can carry the gesture across
+a changed document. This also means an agent's tempo-only change cancels
+the drag. If release wins the race with the watcher, the existing full
+document guard still checks the original text at save time.
+
 **Large songs** (`duck-echo-core/src/tree.rs`). TOML source positions
 use a temporary index of line and column every 256 bytes, avoiding a
 scan from byte zero for every key and value. The index observes UTF-8
