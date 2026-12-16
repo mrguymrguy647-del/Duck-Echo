@@ -26,6 +26,8 @@ pub mod times;
 mod tree;
 #[cfg(windows)]
 mod windows_job;
+#[cfg(windows)]
+pub use windows_job::Job as WindowsJob;
 
 pub use protocol::{Hello, Model, Progress, PROTOCOL};
 pub use times::Times;

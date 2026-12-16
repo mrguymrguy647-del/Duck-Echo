@@ -1,6 +1,7 @@
 //! Offline model management for host processes, never the audio thread.
 //! See docs/phase5-design.md for the trust boundary and session lifetime.
 mod registry;
+mod speech;
 mod worker;
 pub use worker::worker_entry;
 
@@ -45,6 +46,11 @@ enum Request {
         fault: Option<Fault>,
         timeout_ms: Option<u64>,
     },
+    SpeechPreview {
+        id: String,
+        text: String,
+        timeout_ms: Option<u64>,
+    },
     Status {},
     Cancel {
         job: u64,
@@ -63,12 +69,13 @@ struct Job {
     number: u64,
     info: Value,
     cancel: Cancel,
-    handle: JoinHandle<Result<(Worker, Value)>>,
+    handle: JoinHandle<Result<(Option<Worker>, Value)>>,
 }
 
 /// One host owns its worker. The registry alone is shared between hosts.
 pub struct Session {
     home: Result<PathBuf>,
+    project_dirs: Vec<PathBuf>,
     active: Option<Worker>,
     pending: Option<Job>,
     sequence: u64,
@@ -84,6 +91,10 @@ impl Session {
     pub fn new(project: &Path, forge: Option<&Path>) -> Self {
         Self {
             home: registry::home(project, forge),
+            project_dirs: std::iter::once(project)
+                .chain(forge)
+                .map(Path::to_owned)
+                .collect(),
             active: None,
             pending: None,
             sequence: 0,
@@ -202,6 +213,29 @@ impl Session {
             Request::Status {} => Ok(json!({})),
             Request::Cancel { .. } => Err(stale()),
             Request::Unload {} => Ok(json!({"released_pid":self.release()?})),
+            Request::SpeechPreview {
+                id,
+                text,
+                timeout_ms,
+            } => {
+                let duration = timeout(timeout_ms.or(Some(30000)))?;
+                speech::validate(&id, &text)?;
+                if self.active.is_some() {
+                    return Err(failure(
+                        "busy",
+                        "action",
+                        "A test model is still loaded.",
+                        "Unload it explicitly before a speech preview.",
+                    ));
+                }
+                let home = home.clone();
+                let deadline = Instant::now() + duration;
+                let projects = self.project_dirs.clone();
+                self.submit(json!({"model":speech::identity()}), move |flag| {
+                    let preview = speech::run(&home, &projects, &text, flag, deadline)?;
+                    Ok((None, preview))
+                })
+            }
             Request::Probe {
                 id,
                 fault,
@@ -279,11 +313,22 @@ impl Session {
         deadline: Instant,
         released: Option<u32>,
     ) -> Result<Value> {
+        let info = json!({"model":worker.model,"worker_pid":worker.pid(),"released_pid":released});
+        self.submit(info, move |flag| {
+            let (worker, reply) = worker.wait(probe, flag, deadline)?;
+            Ok((Some(worker), reply))
+        })
+    }
+
+    fn submit(
+        &mut self,
+        info: Value,
+        task: impl FnOnce(Cancel) -> Result<(Option<Worker>, Value)> + Send + 'static,
+    ) -> Result<Value> {
         let cancel = Cancel::new();
         let flag = cancel.clone();
-        let info = json!({"model":worker.model,"worker_pid":worker.pid(),"released_pid":released});
         let handle = std::thread::Builder::new()
-            .spawn(move || worker.wait(probe, flag, deadline))
+            .spawn(move || task(flag))
             .map_err(|_| {
                 failure(
                     "worker_unavailable",
@@ -316,7 +361,8 @@ impl Session {
             ))
         });
         let mut reply = match result {
-            Ok((mut worker, value)) => {
+            Ok((None, value)) => value,
+            Ok((Some(mut worker), value)) => {
                 if worker.alive() {
                     self.active = Some(worker);
                     value
@@ -335,7 +381,9 @@ impl Session {
             }
         };
         reply["job"] = job.number.into();
-        reply["released_pid"] = job.info["released_pid"].clone();
+        if reply.get("released_pid").is_none() {
+            reply["released_pid"] = job.info["released_pid"].clone();
+        }
         if reply["ok"] == false {
             Err(reply)
         } else {

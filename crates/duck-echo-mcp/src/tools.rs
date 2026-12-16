@@ -164,13 +164,14 @@ pub fn definitions(models: bool) -> Vec<Value> {
     let mut list = original_definitions();
     list.extend(commands::TABLE.iter().map(command_definition));
     if models {
-        let mut model=tool("model","Offline test models",
-            "Test provider only. Register staged model-ID by id. Inspect, verify, load or switch by id. Probe hashes loaded data by id. Poll status while pending or cancel by job. Unload only this session.",
+        let mut model=tool("model","Offline models and speech preview",
+            "Opt-in speech_preview takes id kokoro-v1 and English text. Returns a disposable WAV name under the model home, no project edits. Test provider actions: register staged model-ID by id. Inspect, verify, load or switch by id. Probe hashes loaded data by id. Poll status while pending or cancel by job. Unload only this session.",
             json!({
-                "action":{"enum":["list","register","inspect","verify","load","switch","probe","status","cancel","unload"],"type":"string"},
+                "action":{"enum":["list","register","inspect","verify","load","switch","probe","speech_preview","status","cancel","unload"],"type":"string"},
                 "id":{"type":"string","pattern":"^[a-z0-9-]{1,48}$"},
+                "text":{"type":"string","minLength":1,"maxLength":180,"description":"Speech preview only. English letters, spaces and basic punctuation. Spell out numbers."},
                 "job":{"type":"integer","minimum":1},
-                "timeout_ms":{"type":"integer","minimum":1,"maximum":30000,"description":"Worker deadline for load, switch or probe."},
+                "timeout_ms":{"type":"integer","minimum":1,"maximum":30000,"description":"Deadline for load, switch, probe or speech_preview."},
                 "fault":{"type":"string","enum":["stall","crash"],"description":"Probe only, deliberately fail the test worker."}
             }), &["action"],false);
         model["annotations"]["idempotentHint"] = false.into();

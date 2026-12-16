@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 const FLAG: &str = "--duck-test-worker-v1";
 
-fn lease(home: &Path) -> Result<File> {
+pub(super) fn lease(home: &Path) -> Result<File> {
     let path = home.join("worker.lock");
     let fail = || {
         failure(

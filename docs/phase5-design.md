@@ -45,7 +45,7 @@ same-directory moves without replacement, deletion and file locking.
 On Windows, try a local NTFS directory outside the project and any synced
 folders. Hard links are no longer required there. The restricted Windows
 review found an access denial on hard links. A policy can also deny moves
-or file attribute changes. Windows verification on the target PC is pending.
+or file attribute changes. The 5.0.1 component passed in the restricted Windows review. A full run on the target PC is pending.
 
 The shared Rust code exclusively creates a random staging file, writes
 the verified snapshot, syncs and closes it. It uses
@@ -119,6 +119,48 @@ Filesystem checks assume responsive local storage. A deadline cannot
 interrupt kernel I/O. Future engines with subprocesses must contain the
 whole tree, cap logs and authenticate their protocol and dependencies.
 
+## 5.1 preview boundary
+
+The restrictions on package code, project access, model homes and session
+jobs still apply. The fixture schema, 64 KiB payload cap and simulated
+budget are unchanged. A separate built-in ID for [speech](speech-preview.md)
+selects two exact data pins outside the fixture registry. A trusted
+operator provisions a private runtime and opts in before launch. Only
+English text, that ID and a deadline can come from the tool. Package
+data never selects a binary, Python source, custom operator or path.
+Standard input carries the text. The working directory is the trusted
+runtime directory, isolated mode excludes project imports, and the child
+receives a minimal environment. A trusted interpreter and local storage
+are required. This is process isolation, not a sandbox for arbitrary code.
+
+A Rust supervisor holds the same home lock through child termination
+and WAV publication. On a separate I/O thread it checks reported capacity,
+streams 64 KiB chunks through SHA-256 and sends a final authorization
+only on success. The child receives immutable bytes once, with no second
+path lookup. The ONNX graph is self-contained. The voice array reader
+disallows pickle. Native libraries may allocate internal copies and
+workspaces. The adapter uses no helper subprocesses. Linux uses a
+parent-death signal with a parent PID check. Windows requires the existing
+Ear kill-on-close job before the protocol starts. A missed deadline or
+cancel terminates the child, closes the pipe and joins the transfer.
+A blocked local filesystem call can still delay shutdown. On sudden host
+death the host lock can disappear briefly before the terminating process
+has fully exited. Confirm exit before restarting after a forced shutdown.
+
+Available RAM is the lower of MemAvailable and visible cgroup v2 headroom
+on Linux, or available physical and page-file capacity on Windows. It is
+a point-in-time check. The speech threshold is independent of duck-test.
+Use CPU only, no concurrent Ear or other heavyweight workloads. A fresh
+process per utterance trades repeated initialization for reliable release.
+
+Rust caps the metadata and audio stream, checks the duration ticks,
+sample count, finite values, clipping, speech activity and both edges,
+then uses the existing PCM encoder. Only after worker success does it
+sync and publish a unique file without replacement. The JSON reply holds
+the facts. There is no sidecar transaction. A crash can leave ignored
+staging or a complete preview before a reply. Never sweep other writers'
+files. The actor who enabled previews manages space and retention.
+
 ## Later audio and decisions still open
 
 Generate into staging outside the project. Let a person or agent audition
@@ -129,7 +171,7 @@ transactional edits with guarded Undo. Future renders read only verified
 pinned bytes, fail visibly on a missing or changed asset and never call
 a model. Regeneration is a separate edit. No recipe field changes here.
 
-Before 5.1, review VoxCPM2 for speech and emotion design, ACE-Step for
+For future provider evaluations, review VoxCPM2 for speech and emotion design, ACE-Step for
 song generation, DiffSinger for note-level singing and Duck Ear for
 evaluation as **candidates only**. Verify code, weights, training and
 output rights, provenance and voice safety, offline installation and

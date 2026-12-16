@@ -45,7 +45,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Manage offline test models in DUCK_ECHO_MODEL_HOME. JSON, one-shot.
+    /// Manage test models and preview optional offline speech in DUCK_ECHO_MODEL_HOME. JSON, one-shot.
     Model {
         #[command(subcommand)]
         action: ModelAction,
@@ -1488,6 +1488,13 @@ enum ModelAction {
     Switch { from: String, id: String },
     /// Load ID, hash the verified test data and release on exit.
     Probe { id: String },
+    /// Generate a disposable dry WAV with the opt-in kokoro-v1 CPU runtime.
+    SpeechPreview {
+        id: String,
+        text: String,
+        #[arg(long, default_value_t = 30000)]
+        timeout_ms: u64,
+    },
     /// Show this process only. A fresh CLI starts unloaded.
     Status,
     /// Release this process only. Cannot unload another host.
@@ -1505,6 +1512,14 @@ fn model(action: ModelAction) -> ExitCode {
         Load { id } => (json!({"action":"load","id":id}), None),
         Switch { from, id } => (json!({"action":"switch","id":id}), Some(from)),
         Probe { id } => (json!({"action":"probe","id":id}), Some(id)),
+        SpeechPreview {
+            id,
+            text,
+            timeout_ms,
+        } => (
+            json!({"action":"speech_preview","id":id,"text":text,"timeout_ms":timeout_ms}),
+            None,
+        ),
         Status => (json!({"action":"status"}), None),
         Unload => (json!({"action":"unload"}), None),
     };

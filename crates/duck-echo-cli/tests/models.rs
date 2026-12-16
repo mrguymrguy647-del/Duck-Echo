@@ -178,3 +178,26 @@ fn verified_files_still_need_both_resource_checks() {
         assert!(!d.home.join("worker.lock").exists());
     }
 }
+
+#[test]
+fn speech_uses_the_same_contract_and_requires_opt_in() {
+    let d = Demo::new("speech-cli");
+    d.error(&["speech-preview", "other", "Hello."], "unsupported_model");
+    d.error(
+        &["speech-preview", "kokoro-v1", "https://example.invalid"],
+        "invalid_text",
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_duck-echo"))
+        .args(["model", "speech-preview", "kokoro-v1", "Hello."])
+        .env("DUCK_ECHO_MODEL_HOME", &d.home)
+        .env_remove("DUCK_ECHO_SPEECH_EXCLUSIVE")
+        .current_dir(&d.project)
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(value["errors"][0]["code"], "exclusive_required");
+    assert_eq!(value["state"], "unloaded");
+    assert_eq!(value["target"]["model"]["id"], "kokoro-v1");
+    assert_eq!(fs::read_dir(&d.project).unwrap().count(), 0);
+}

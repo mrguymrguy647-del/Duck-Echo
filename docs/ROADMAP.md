@@ -25,7 +25,7 @@ cargo run -p duck-echo-cli -- schema > schema/recipe.schema.json
 | 2 | Duck Echo Studio: an app for people, with no terminal | done |
 | 3 | Link with Duck Forge, the game engine | done (Duck Forge's part on its branch `claude/phase3-studio-sounds`) |
 | 4 | Duck Ear: listening models | |
-| 5 | Synthetic voices and optional offline speech and singing | 5.0 test provider and local model management done |
+| 5 | Synthetic voices and optional offline speech and singing | 5.1 isolated CPU speech preview, Windows and listening pending |
 | Later | Sample layers, video editor link | |
 
 Where the unfinished Phase 0 tasks went:
@@ -1673,7 +1673,7 @@ A process lock covers cooperating workers in one configured model home.
 No change to Studio, Ear, the deterministic renderer or project format.
 Run `python scripts/offline-model-demo.py --help` for the offline check.
 
-### 5.0.1 Fresh model registration [implemented, native Windows check pending]
+### 5.0.1 Fresh model registration [component verified on Windows]
 
 Registration publishes a synced same-directory file without replacement.
 Windows no longer needs hard links. CLI and MCP share operation-specific
@@ -1681,11 +1681,23 @@ diagnostics. Test fresh registration on the intended Windows volume with
 the full binaries before approving the next experiment. See
 [storage requirements](phase5-design.md#registration-storage-requirements-501).
 
-Before 5.1, verify licenses, data rights, safety against imitation,
-network isolation, dependency packaging, peak device and host memory,
-cleanup and actual listening quality. No backend is approved. Preserve
-the mathematical synthesis path and keep neural generation separate
-from deterministic rendering. See the design for the candidate list.
+The independent Windows review reproduced the original denial and
+verified the fix in three locations with reduced Rust hosts. Full target
+application sign-off remains open.
+
+### 5.1 First offline speech experiment [Linux CPU preview]
+
+The optional [speech preview](speech-preview.md) uses one fixed synthetic
+Kokoro blend through the shared model tool. The CLI and MCP can generate
+a dry WAV outside the project. Every request verifies pinned model data,
+runs an isolated CPU job and releases the worker. No changes to rendering
+or playback. No production provider approval.
+
+Next review the recorded passage and everyday sentence with a human.
+Verify the full locked Windows build, fresh registration, offline coverage,
+worker cleanup, available memory and pacing on the target PC. Review data,
+output and dependency rights before distribution. Keep project import,
+GPU work and larger engines separate.
 
 ### Historical proposal | Voices from math only
 

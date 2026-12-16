@@ -431,6 +431,18 @@ own test worker with a separate registry. The shared session never
 calls a project writer, renderer, Studio or Ear. Future provider audio
 must first become an explicit, hash-pinned asset.
 
+[Phase 5.1](speech-preview.md) adds a one-shot speech job to that same
+session. The built-in adapter is embedded in Rust. Only a locally
+configured, trusted Python environment can run it. Data goes over a
+bounded pipe to an isolated CPU process. The host hashes each chunk,
+authorizes inference only after matching both pins, waits for exit,
+checks float samples and publishes a new PCM WAV under the model home.
+See [ownership and limits](phase5-design.md#51-preview-boundary).
+No extra Rust dependencies. Pinned optional Python packages provide
+array operations (NumPy), local model execution (ONNX Runtime CPU)
+and English phonemes (eSpeak NG via espeakng-loader). A separate virtual
+environment keeps these dependencies out of the normal application.
+
 The earlier synthetic voice proposal below remains deferred.
 
 Formant synthesis would add a `formant` source and an optional

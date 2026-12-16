@@ -2081,3 +2081,25 @@ fn models_release_still_works_if_the_registry_disappears() {
         loaded["worker_pid"]
     );
 }
+
+#[test]
+fn models_speech_does_not_displace_a_loaded_worker_or_accept_external_options() {
+    let (mut host, root, _) = with_models("model_speech");
+    let loaded = host.completed(json!({"action":"load","id":"a"}));
+    let preview = json!({"action":"speech_preview","id":"kokoro-v1","text":"Hello."});
+    assert_eq!(host.model(preview.clone())["errors"][0]["code"], "busy");
+    let mut bad = preview;
+    bad["program"] = "no".into();
+    assert_eq!(host.model(bad)["errors"][0]["code"], "invalid_argument");
+    assert_eq!(
+        host.completed(json!({"action":"probe","id":"a"}))["worker_pid"],
+        loaded["worker_pid"]
+    );
+    host.model(json!({"action":"unload"}));
+    assert_eq!(
+        host.model(json!({"action":"speech_preview","id":"a","text":"Hello."}))["errors"][0]
+            ["code"],
+        "unsupported_model"
+    );
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+}
