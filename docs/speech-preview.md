@@ -8,6 +8,9 @@ previews. No implicit import, music, reverb, voice reference, cloning, GPU,
 downloads, telemetry or renderer change. Treat text, shell history, tool
 transcripts and output as potentially sensitive. Use original short lines.
 
+For a fixed-speed comparison of paragraph and separate sentence
+delivery, see the [blind listening protocol](speech-comparison.md).
+
 ## Separate setup
 
 Linux x86-64 with cgroup v2 and CPython 3.12 was tested. Windows x64 support

@@ -477,6 +477,13 @@ The optional describe server stays off. The ordinary Ear keeper and
 model home do not share a global lease. See the
 [trust and replay boundaries](preview-review.md#optional-local-evidence).
 
+[Phase 5.6](speech-comparison.md) uses the existing scene and review
+jobs from a separate test driver. It assigns anonymous labels before
+generation and applies gain only to listening copies. The bounded
+listening guide ranks finished mix warnings before part warnings.
+Detailed per-role evidence stays available. No extra worker or project
+state is needed.
+
 The earlier synthetic voice proposal below remains deferred.
 
 Formant synthesis would add a `formant` source and an optional

@@ -25,7 +25,7 @@ cargo run -p duck-echo-cli -- schema > schema/recipe.schema.json
 | 2 | Duck Echo Studio: an app for people, with no terminal | done |
 | 3 | Link with Duck Forge, the game engine | done (Duck Forge's part on its branch `claude/phase3-studio-sounds`) |
 | 4 | Duck Ear: listening models | |
-| 5 | Synthetic voices and optional offline speech and singing | 5.5 offline preview review on Linux CPU, Windows and listening checks pending |
+| 5 | Synthetic voices and optional offline speech and singing | 5.6 blind comparison prepared on Linux CPU, owner and Windows checks pending |
 | Later | Sample layers, video editor link | |
 
 Where the unfinished Phase 0 tasks went:
@@ -1755,6 +1755,21 @@ GPU work and larger engines separate.
   hardware playback and blind listening. Check the short pronoun,
   consonants in the refrain and raw backing edge separately. Decide on
   any realism work only after the owner listens.
+
+### 5.6 Blind speech comparison [Linux CPU]
+
+- [x] Prepare a [blind listening set](speech-comparison.md) with the
+  original control and one existing alternate blend. Vary paragraph
+  versus separate sentences at fixed speed and added silence for the
+  station and horror passages. Keep repeats, native files and receipts
+  separate from the level-matched copies.
+- [x] Recheck the same sources through CLI and MCP. Prioritize final mix
+  warnings in the listening guide. Probe 10–80 ms mutes against real
+  rests and percussion. Retain the threshold given a gated rhythm false
+  alarm and the risk of classifying musical gaps as faults.
+- [ ] Collect the owner's blind preferences before deciding on delivery.
+  Verify Windows playback, CLI, MCP and the optional real Ear scorer
+  with the same recordings. Keep the original default in the meantime.
 
 ### Historical proposal | Voices from math only
 

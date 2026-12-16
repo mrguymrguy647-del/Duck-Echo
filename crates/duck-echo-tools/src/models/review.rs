@@ -137,6 +137,8 @@ struct Guide {
     regions: Vec<(usize, Value)>,
 }
 impl Guide {
+    const WARNING: usize = 100;
+
     fn add(&mut self, priority: usize, role: &str, reason: &str, a: usize, b: usize, action: &str) {
         let start = a.saturating_sub(self.rate / 2);
         let end = (b + self.rate / 2)
@@ -157,7 +159,12 @@ impl Guide {
             json!({"role":role,"reason":reason,"listen":interval(start,end,self.rate),
             "evidence":interval(a,b,self.rate),"action":action}),
         ));
-        self.regions.sort_by_key(|r| std::cmp::Reverse(r.0));
+        // Protect master warnings from being crowded out by louder raw
+        // stems or several missed notes. Preserve severity within each tier.
+        self.regions.sort_by_key(|(priority, region)| {
+            let mix_warning = region["role"] == "mix" && *priority >= Self::WARNING;
+            std::cmp::Reverse((mix_warning, *priority))
+        });
         self.regions.truncate(4);
     }
 }
@@ -222,7 +229,7 @@ pub(super) fn run(
         optional::absent("Ear not requested")
     };
     progress.store(5, Ordering::Relaxed);
-    let warning = guide.regions.iter().any(|r| r.0 >= 100);
+    let warning = guide.regions.iter().any(|r| r.0 >= Guide::WARNING);
     if guide.regions.is_empty() {
         guide.add(
             0,
@@ -251,4 +258,60 @@ pub(super) fn run(
     }
     budget.check()?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guide() -> Guide {
+        Guide {
+            rate: 44100,
+            frames: 441000,
+            regions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mix_warnings_survive_a_full_list_of_stem_findings() {
+        let mut g = guide();
+        g.add(110, "mix", "possible_click", 100, 101, "");
+        g.add(120, "backing", "abrupt_edge", 440999, 441000, "");
+        for i in 1..=4 {
+            g.add(
+                300 + i,
+                "lead",
+                "pitch_mismatch",
+                1000 * i,
+                1000 * i + 500,
+                "",
+            );
+        }
+        g.add(160, "mix", "dropout", 12000, 15000, "");
+        let reasons: Vec<_> = g
+            .regions
+            .iter()
+            .map(|(_, v)| v["reason"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                "dropout",
+                "possible_click",
+                "pitch_mismatch",
+                "pitch_mismatch"
+            ]
+        );
+        assert_eq!(g.regions[2].1["evidence"]["frames"][0], 4000);
+    }
+
+    #[test]
+    fn clean_mix_keeps_the_missed_note_ahead_of_the_raw_edge() {
+        let mut g = guide();
+        g.add(120, "backing", "abrupt_edge", 440999, 441000, "");
+        g.add(800, "lead", "pitch_mismatch", 200, 4200, "");
+        g.add(0, "mix", "audition", 0, 441000, "");
+        assert_eq!(g.regions[0].1["reason"], "pitch_mismatch");
+        assert_eq!(g.regions[1].1["role"], "backing");
+    }
 }

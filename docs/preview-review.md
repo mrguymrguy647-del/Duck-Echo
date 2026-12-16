@@ -47,6 +47,13 @@ inconclusive means insufficient evidence, unavailable means missing
 support or inputs, and inapplicable means the check does not fit the
 source. There is no composite score. Keep reports private.
 
+The four suggestions put warnings about the finished mix ahead of
+isolated part warnings. Within each group, higher priority comes first.
+A clean mix does not displace an actual part warning. When reviewing
+a specific part, inspect its own integrity and note evidence even if
+the short list is full. For human evaluation of speech, use the
+[blind listening protocol](speech-comparison.md) before reading words.
+
 For an explicit pitch comparison on the **same** grid, copy
 `edited_reply["review"]` and set its `comparison` to
 `original_reply["score"]`. Only MIDI may differ. Check

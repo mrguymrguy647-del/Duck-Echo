@@ -288,6 +288,26 @@ def songs_review(folder):
     target = octave["notes"]["targets"][k]
     assert target["octave_error"] and abs(target["cents"]+1200)<10
     assert octave["notes"]["largest_deviation"]["index"] == k
+    # A suspected click on the finished mix must survive louder part
+    # warnings. Keep the octave error and the backing edge in the report.
+    mix = marker.parent / "mix.wav"
+    clean_mix = mix.read_bytes()
+    impulse = bytearray(clean_mix)
+    assert manifest["mix"]["channels"] == 2 and impulse[36:40] == b"data"
+    for i, value in enumerate((0, 24576, 0), start=1023):
+        impulse[44+4*i:46+4*i] = value.to_bytes(2, "little", signed=True)
+    mix.write_bytes(impulse)
+    fault["mix"]["sha256"] = demo.digest(impulse)
+    ranked = changed("mix-first", fault)
+    assert [(r["role"], r["reason"]) for r in ranked["listen"][:3]] == [
+        ("mix", "possible_click"), ("lead", "octave"), ("backing", "abrupt_edge")]
+    assert ranked["listen"][0]["evidence"]["frames"] == [1024, 1025]
+    assert ranked["integrity"][1:] == octave["integrity"][1:]
+    assert ranked["notes"] == octave["notes"]
+    with demo.Host() as h:
+        request = dict(ref, sha256=demo.digest(marker.read_bytes()))
+        assert h.model("review", review=request)["report"] == ranked
+    mix.write_bytes(clean_mix)
     lead.write_bytes(data)
     marker.write_bytes(original)
     assert call("clean-retry", ref) == reports["synth"]
