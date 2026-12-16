@@ -266,3 +266,10 @@ lyric variant is in `vocal.json`. The selected listening example is
 ```bash
 python3 scripts/offline-song-demo.py --data "$lab/models" --python "$lab/runtime/bin/python" --exclusive --out "$lab/evidence"
 ```
+
+## Check the completed take
+
+Keep the terminal `review` object private. Pass it to
+[`model review`](preview-review.md) for local measurements, optional
+evidence and a short list of listening regions. Wait for the generation
+job to finish first. The review never changes the preview or project.

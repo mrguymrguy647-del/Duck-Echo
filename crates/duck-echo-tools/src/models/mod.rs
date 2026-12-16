@@ -2,6 +2,7 @@
 //! See docs/phase5-design.md for the trust boundary and session lifetime.
 mod preview;
 mod registry;
+mod review;
 mod song;
 mod speech;
 mod worker;
@@ -67,6 +68,10 @@ enum Request {
         song: song::Request,
         #[serde(default)]
         plan_only: bool,
+        timeout_ms: Option<u64>,
+    },
+    Review {
+        review: Value,
         timeout_ms: Option<u64>,
     },
     Status {},
@@ -142,6 +147,9 @@ impl Session {
             out["state"] = "pending".into();
             out["job"] = job.number.into();
             out["target"] = job.info.clone();
+            if job.info.get("review").is_some() {
+                out["stage"] = review::stage(job.completed.load(Ordering::Relaxed)).into();
+            }
             if job.info.get("mode").is_some() {
                 let n = job.completed.load(Ordering::Relaxed);
                 out["stage"] = song::stage(n).into();
@@ -263,6 +271,25 @@ impl Session {
             } => {
                 let duration = timeout(timeout_ms.or(Some(30000)))?;
                 self.speak(speech::Plan::scene(&id, scene)?, duration)
+            }
+            Request::Review { review, timeout_ms } => {
+                if self.active.is_some() {
+                    return Err(failure(
+                        "busy",
+                        "action",
+                        "A model is still loaded.",
+                        "Unload before reviewing.",
+                    ));
+                }
+                let deadline = Instant::now() + timeout(timeout_ms.or(Some(30000)))?;
+                let request = review::Request::parse(review)?;
+                let home = home.clone();
+                let projects = self.project_dirs.clone();
+                self.submit(json!({"review":true}), move |cancel, progress| {
+                    let budget = preview::Budget { cancel, deadline };
+                    let report = review::run(&home, &projects, request, &progress, &budget)?;
+                    Ok((None, json!({"report":report,"stage":"complete"})))
+                })
             }
             Request::SongPreview {
                 id,

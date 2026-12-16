@@ -143,7 +143,7 @@ impl EarConfig {
     /// How to start the Ear at `file`: in this Ear's folder (so the Ear
     /// finds its models where Duck Echo looks), and with the describe
     /// model to try, if one is named.
-    fn program_for(&self, file: &Path) -> Program {
+    pub(crate) fn program_for(&self, file: &Path) -> Program {
         let places = crate::ear_install::Places::new(&self.home);
         let mut program = Program::new(file);
         if file == places.launcher() {

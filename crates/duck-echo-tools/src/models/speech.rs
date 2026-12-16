@@ -136,6 +136,7 @@ pub(super) fn run(
     }
     reply["model"] = identity();
     reply["settings"] = plan.settings;
+    reply["review"] = super::review::reference(&reply);
     reply["worker"] = result.report;
     reply["released_pid"] = pid.into();
     Ok(reply)

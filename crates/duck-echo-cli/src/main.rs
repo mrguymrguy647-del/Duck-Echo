@@ -1512,6 +1512,12 @@ enum ModelAction {
         #[arg(long, default_value_t = 180000)]
         timeout_ms: u64,
     },
+    /// Check a completed preview using its review JSON (use - for private stdin).
+    Review {
+        review: String,
+        #[arg(long, default_value_t = 30000)]
+        timeout_ms: u64,
+    },
     /// Show this process only. A fresh CLI starts unloaded.
     Status,
     /// Release this process only. Cannot unload another host.
@@ -1569,6 +1575,31 @@ fn model(action: ModelAction) -> ExitCode {
             };
             (
                 json!({"action":"song_preview","id":id,"song":song,"plan_only":plan_only,"timeout_ms":timeout_ms}),
+                None,
+            )
+        }
+        Review {
+            mut review,
+            timeout_ms,
+        } => {
+            use std::io::Read;
+            if review == "-" {
+                review.clear();
+                if std::io::stdin()
+                    .take(32769)
+                    .read_to_string(&mut review)
+                    .is_err()
+                {
+                    review.clear();
+                }
+            }
+            let request = if review.len() <= 32768 {
+                serde_json::from_str::<serde_json::Value>(&review).ok()
+            } else {
+                None
+            };
+            (
+                json!({"action":"review","review":request,"timeout_ms":timeout_ms}),
                 None,
             )
         }

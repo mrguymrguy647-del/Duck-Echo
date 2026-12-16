@@ -165,11 +165,18 @@ pub fn definitions(models: bool) -> Vec<Value> {
     list.extend(commands::TABLE.iter().map(command_definition));
     if models {
         let mut model=tool("model","Offline models, speech and song previews",
-            "Opt-in song_preview uses night-pop-v1. Use plan_only to inspect the score without synthesis. Copy score into song.score to edit notes and render a set with lead and backing. Vocal mode uses Alemon 3.5 for noncommercial previews only. Instrumental uses a synth lead. Opt-in speech_preview takes id kokoro-v1 and English text. speech_scene takes id kokoro-v1 and scene with 1-6 lines, 180 characters including separators. Control speed, inserted pauses and synthetic voice preset only. No trained emotions. Returns a disposable WAV name under the model home, no project edits. Test provider actions: register staged model-ID by id. Inspect, verify, load or switch by id. Probe hashes loaded data by id. Poll status while pending or cancel by job. Unload only this session.",
+            "After completion pass the returned review object to action review, then poll status. Checks PCM and any bound plan. Optional asr and ear require separate host opt-in. Opt-in song_preview uses night-pop-v1. Use plan_only to inspect the score without synthesis. Copy score into song.score to edit notes and render a set with lead and backing. Vocal mode uses Alemon 3.5 for noncommercial previews only. Instrumental uses a synth lead. Opt-in speech_preview takes id kokoro-v1 and English text. speech_scene takes id kokoro-v1 and scene with 1-6 lines, 180 characters including separators. Control speed, inserted pauses and synthetic voice preset only. No trained emotions. Returns a disposable WAV name under the model home, no project edits. Test provider actions: register staged model-ID by id. Inspect, verify, load or switch by id. Probe hashes loaded data by id. Poll status while pending or cancel by job. Unload only this session.",
             json!({
-                "action":{"enum":["list","register","inspect","verify","load","switch","probe","speech_preview","speech_scene","song_preview","status","cancel","unload"],"type":"string"},
+                "action":{"enum":["list","register","inspect","verify","load","switch","probe","speech_preview","speech_scene","song_preview","review","status","cancel","unload"],"type":"string"},
                 "id":{"type":"string","pattern":"^[a-z0-9-]{1,48}$"},
                 "text":{"type":"string","minLength":1,"maxLength":180,"description":"Speech preview only. English letters, spaces and basic punctuation. Spell out numbers."},
+                "review":{"type":"object","additionalProperties":false,"required":["file","sha256"],
+                    "description":"Copy the terminal review object. Use the original marker for song sets. Omit optional evidence to measure audio alone.",
+                    "properties":{"file":{"type":"string","maxLength":64},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+                        "speech":{"type":"object","description":"Unchanged speech receipt from the terminal reply."},
+                        "legacy_plan":{"type":"object","description":"Explicit external timing for 5.4 sets only."},
+                        "comparison":{"type":"object","description":"Alternative score v1 pitches on the same note grid."},
+                        "asr":{"type":"boolean"},"ear":{"type":"boolean"}}},
                 "plan_only":{"type":"boolean","description":"song_preview only. Resolve score and line timing without inference or WAVs."},
                 "song":{"type":"object","required":["description","mode","duration_ms"],"additionalProperties":false,
                     "properties":{

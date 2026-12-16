@@ -229,6 +229,14 @@ impl Ear {
     /// Start the Ear and greet it. On success the Ear has answered `hello`
     /// with protocol version 1.
     pub fn start(settings: &Settings) -> Result<Ear, Unavailable> {
+        Self::start_until(settings, &|| false)
+    }
+
+    /// Also interrupt a pending greeting when the owning job ends.
+    pub fn start_until(
+        settings: &Settings,
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Ear, Unavailable> {
         let program = &settings.program;
         let unavailable = |reason, message: String, log: String| Unavailable {
             reason,
@@ -295,7 +303,13 @@ impl Ear {
             "protocol": PROTOCOL,
             "describe_idle_seconds": settings.describe_idle_seconds,
         });
-        let answer = ear.call_within("hello", params, settings.times.hello, &mut |_| {});
+        let answer = ear.call_until(
+            "hello",
+            params,
+            settings.times.hello,
+            &mut |_| {},
+            interrupted,
+        );
         let file = program.file.display();
         let result = match answer {
             Ok(result) => result,
@@ -397,6 +411,19 @@ impl Ear {
         time: Duration,
         on_progress: &mut dyn FnMut(&Progress),
     ) -> Result<Value, Failure> {
+        self.call_until(method, params, time, on_progress, &|| false)
+    }
+
+    /// Bound cancellation latency even for a silent subprocess. Interruption
+    /// tears down the process tree just like an expired request.
+    pub fn call_until(
+        &mut self,
+        method: &str,
+        params: Value,
+        time: Duration,
+        on_progress: &mut dyn FnMut(&Progress),
+        interrupted: &dyn Fn() -> bool,
+    ) -> Result<Value, Failure> {
         if !self.running {
             return Err(Failure::NotRunning);
         }
@@ -413,7 +440,17 @@ impl Ear {
         }
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            match self.from_ear.recv_timeout(left) {
+            if left.is_zero() || interrupted() {
+                self.stop_now();
+                return Err(Failure::Timeout {
+                    method: method.to_string(),
+                    seconds: time.as_secs_f64(),
+                });
+            }
+            match self
+                .from_ear
+                .recv_timeout(left.min(Duration::from_millis(25)))
+            {
                 Ok(FromEar::Line(Ok(message))) if message.id() != id => {
                     let failure = Failure::BrokenAnswer {
                         why: format!(
@@ -437,13 +474,7 @@ impl Ear {
                 Ok(FromEar::Closed) | Err(RecvTimeoutError::Disconnected) => {
                     return Err(self.stopped_by_itself());
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    self.stop_now();
-                    return Err(Failure::Timeout {
-                        method: method.to_string(),
-                        seconds: time.as_secs_f64(),
-                    });
-                }
+                Err(RecvTimeoutError::Timeout) => continue,
             }
         }
     }

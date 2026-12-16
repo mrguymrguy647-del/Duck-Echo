@@ -311,3 +311,64 @@ fn inspect_song_timing_without_a_runtime_and_reject_unknown_note_options() {
     );
     assert_eq!(fs::read_dir(&d.project).unwrap().count(), 0);
 }
+
+#[test]
+fn review_is_read_only_bounded_and_cannot_guess_intent() {
+    use duck_echo_audio::{encode_wav, AudioBuffer, WavFormat};
+    use duck_echo_tools::asset::sha256_hex;
+    let d = Demo::new("model-review");
+    let file = "preview-1234567890abcdef1234567890abcdef.wav";
+    let path = d.home.join(file);
+    let mut clip = AudioBuffer::mono(24000);
+    clip.samples = vec![0.; 24000];
+    clip.samples[6000..6010].fill(1.);
+    let bytes = encode_wav(&clip, WavFormat::Pcm16).unwrap();
+    let request = json!({"file":file,"sha256":sha256_hex(&bytes)});
+    let arg = request.to_string();
+    d.error(&["review", &arg], "missing_file");
+    fs::write(&path, &bytes).unwrap();
+    let a = d.call(&["review", &arg], true);
+    let r = &a["report"];
+    assert_eq!(r["version"], 1);
+    assert_eq!(
+        r["integrity"][0]["events"][0]["region"]["frames"],
+        json!([6000, 6010])
+    );
+    assert_eq!(r["words"]["status"], "unavailable");
+    assert_eq!(r["source"]["intent"], "missing");
+    assert_eq!(&d.call(&["review", &arg], true)["report"], r);
+    for name in [
+        "../other.wav",
+        "https://example.org/preview.wav",
+        "song-parts-abc/lead.wav",
+        "worker.lock",
+    ] {
+        let mut bad = request.clone();
+        bad["file"] = name.into();
+        d.error(&["review", &bad.to_string()], "invalid_reference");
+    }
+    for bad in [
+        "null",
+        "{}",
+        "[]",
+        "wrong",
+        "{\"file\":null}",
+        &"x".repeat(32769),
+    ] {
+        // Windows has a shorter OS command line limit than the parser.
+        if bad.len() < 32000 || cfg!(unix) {
+            d.error(&["review", bad], "invalid_reference");
+        }
+    }
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    fs::write(&path, &bytes[..42]).unwrap();
+    d.error(&["review", &arg], "integrity");
+    d.error(
+        &[
+            "review",
+            &json!({"file":file,"sha256":sha256_hex(&bytes[..42])}).to_string(),
+        ],
+        "invalid_audio",
+    );
+    assert_eq!(fs::read_dir(&d.project).unwrap().count(), 0);
+}

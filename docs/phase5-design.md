@@ -252,6 +252,25 @@ directory, or a complete set before acknowledgment. No global cleanup
 or power-loss directory durability is promised. These rules apply only
 to scores. A legacy call still uses single-file publication.
 
+## 5.5 Read-only review
+
+Use [the preview review contract](preview-review.md) after receiving
+the terminal result. The shared Rust session runs a separate job that
+takes the same model-home lease. Scored markers now include an additive
+plan field under the original digest boundary. The marker is private
+because it includes word labels. Speech binds the retained terminal
+timings and reference words to its WAV digest without a new file.
+Old receipts can still support partial evidence. A separately requested
+comparison can change only pitch targets. It cannot change timing,
+replace original intent or write anything back.
+
+The optional ASR child uses the existing supervised bootstrap, capacity
+check, pinned data transfer and process lifetime. It receives no text.
+The ordinary Ear keeper caches answers and can outlive a call. Private
+reviews instead use a one-shot score call through the same bridge with
+no answer cache or log. Neither lease protects against independent
+services using other homes. Run these checks serially in private.
+
 ## Later audio and decisions still open
 
 Generate into staging outside the project. Let a person or agent audition

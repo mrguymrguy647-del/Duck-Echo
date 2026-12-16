@@ -162,3 +162,10 @@ python3 scripts/offline-scene-demo.py --data "$lab/models" --python "$lab/runtim
 Listen for timing, intelligibility, tone changes and cut-off syllables.
 Automated level and duration checks cannot establish natural delivery.
 No production or redistribution approval follows from these tests.
+
+## Check the completed take
+
+Keep the terminal `review` object private. Pass it to
+[`model review`](preview-review.md) for local measurements, optional
+evidence and a short list of listening regions. Wait for the generation
+job to finish first. The review never changes the preview or project.

@@ -25,7 +25,7 @@ cargo run -p duck-echo-cli -- schema > schema/recipe.schema.json
 | 2 | Duck Echo Studio: an app for people, with no terminal | done |
 | 3 | Link with Duck Forge, the game engine | done (Duck Forge's part on its branch `claude/phase3-studio-sounds`) |
 | 4 | Duck Ear: listening models | |
-| 5 | Synthetic voices and optional offline speech and singing | 5.3 offline CPU song preview, full Windows verification pending |
+| 5 | Synthetic voices and optional offline speech and singing | 5.5 offline preview review on Linux CPU, Windows and listening checks pending |
 | Later | Sample layers, video editor link | |
 
 Where the unfinished Phase 0 tasks went:
@@ -1722,7 +1722,7 @@ GPU work and larger engines separate.
   has a noncommercial license. No production or distribution sign-off.
 - [ ] Check the full Windows binaries, worker tree, memory, pacing and
   playback on the target PC. ACE-Step and GPU fit remain unverified.
-- [ ] In Phase 5.5, compare the 5.2 “Then I heard” paragraph and third
+- [x] In Phase 5.5, compare the 5.2 “Then I heard” paragraph and third
   line. Independent listeners and transcripts missed “I” in separately
   generated lines. The join preserved the native segment. Flag uncertain
   words for listening and keep the user's text intact. Distinguish added
@@ -1741,7 +1741,20 @@ GPU work and larger engines separate.
 - [ ] Verify full Windows 11 jobs, cancellation, export and playback.
   Include “laugh”, “one beat before”, “Stay till” and the final words
   “gold” and “cold” in later listening checks. Use isolated singing
-  for pitch evidence. Keep scoring for 5.5 and realism work for later.
+  for pitch evidence. Keep realism work for a separate decision.
+
+### 5.5 Offline preview review [Linux CPU]
+
+- [x] [Review a completed preview](preview-review.md) on request through
+  CLI or MCP. Validate the three roles and bind original timing to new
+  song markers. Label external legacy plans and comparison targets.
+- [x] Return bounded PCM, rest, pitch, line and optional blind speech
+  evidence with listening intervals. Exercise real fresh synthetic
+  takes, controlled faults, cancellation, retry and guarded Undo.
+- [ ] Verify the optional real Ear score model, full Windows 11 hosts,
+  hardware playback and blind listening. Check the short pronoun,
+  consonants in the refrain and raw backing edge separately. Decide on
+  any realism work only after the owner listens.
 
 ### Historical proposal | Voices from math only
 

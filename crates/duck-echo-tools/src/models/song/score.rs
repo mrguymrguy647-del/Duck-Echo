@@ -26,7 +26,7 @@ const RATE: f64 = 44100.;
 const HOP: i32 = 512;
 
 #[derive(Serialize, Clone, Debug)]
-pub(super) struct Score {
+pub(in crate::models) struct Score {
     version: u32,
     ticks_per_beat: u32,
     notes: Vec<Note>,
@@ -110,7 +110,7 @@ impl Score {
         }
     }
 
-    pub(super) fn parse(v: &Value) -> Result<Self> {
+    pub(in crate::models) fn parse(v: &Value) -> Result<Self> {
         fields(v, "", &["version", "ticks_per_beat", "notes"])?;
         if v["version"].as_u64() != Some(1) {
             return Err(invalid(".version", "Use integer version 1."));

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 mod audio;
 mod publish;
-mod score;
+pub(super) mod score;
 
 const ID: &str = "night-pop-v1";
 const PYTHON: &str = "DUCK_ECHO_SONG_PYTHON";
@@ -418,15 +418,7 @@ pub(super) fn run(
     progress.store(11, Ordering::Relaxed);
     let publish = Instant::now();
     let published = if let Some((lead, backing)) = result.stems {
-        publish::set(
-            home,
-            &budget,
-            (wav, facts),
-            &lead,
-            &backing,
-            plan.frames,
-            plan.vocal,
-        )?
+        publish::set(home, &budget, (wav, facts), &lead, &backing, &reply)?
     } else {
         preview::publish(home, &wav, facts, &budget, "song-")?
     };
@@ -434,6 +426,7 @@ pub(super) fn run(
         .as_object_mut()
         .unwrap()
         .extend(published.as_object().unwrap().clone());
+    reply["review"] = super::review::reference(&reply);
     result.report["publication_ms"] = (publish.elapsed().as_secs_f64() * 1000.).into();
     reply["completion_ms"] = (start.elapsed().as_secs_f64() * 1000.).into();
     reply["settings"] = json!({"bars":13,"beats_per_bar":4,"bpm":3120000./plan.settings["duration_ms"].as_f64().unwrap(),

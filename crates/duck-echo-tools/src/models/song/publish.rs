@@ -67,9 +67,9 @@ pub(super) fn set(
     mix: (Vec<u8>, Value),
     lead: &[u8],
     backing: &[u8],
-    frames: usize,
-    vocal: bool,
+    receipt: &Value,
 ) -> Result<Value> {
+    let frames = receipt["grid"]["frames"].as_u64().ok_or_else(io)? as usize;
     let lead = stem(lead, frames, 1)?;
     let backing = stem(backing, frames, 2)?;
     let dir = tempfile::Builder::new()
@@ -82,7 +82,10 @@ pub(super) fn set(
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(io)?;
-    let mut manifest = json!({"version":1,"mode":if vocal{"vocal"}else{"instrumental"}});
+    // Bind timing and intended pitch to exactly these three files. Exclude the
+    // full text, phoneme instructions and worker diagnostics from the marker.
+    let mut manifest = json!({"version":1,"mode":receipt["mode"],
+        "plan":crate::models::review::song_plan(receipt)});
     for (role, (wav, mut facts)) in [("mix", mix), ("lead", lead), ("backing", backing)] {
         budget.check()?;
         let file = format!("{role}.wav");

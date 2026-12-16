@@ -463,6 +463,20 @@ and backing export with a commit marker. This is a private preview
 contract. The project song schema, renderer, audio callback and locked
 dependencies are unchanged. See [the wire and publication rules](phase5-design.md#54-score-and-export).
 
+[Phase 5.5](preview-review.md) reads a completed private snapshot on a
+separate `model review` job. The shared Rust supervisor holds the home
+lease and checks digests before any optional evidence. Single-file
+speech uses a retained terminal receipt. New scored markers carry the
+score and resolved intervals. The decoder, clipping constants and
+ending analysis are shared. A local periodicity estimator measures the
+dry lead because the general spectral track can follow a harmonic.
+An optional pinned Sherpa CPU child recognizes speech without text.
+A short-lived Duck Ear score bridge avoids the normal cache and log.
+Cancellable greeting and call waits also stop a silent process tree.
+The optional describe server stays off. The ordinary Ear keeper and
+model home do not share a global lease. See the
+[trust and replay boundaries](preview-review.md#optional-local-evidence).
+
 The earlier synthetic voice proposal below remains deferred.
 
 Formant synthesis would add a `formant` source and an optional
