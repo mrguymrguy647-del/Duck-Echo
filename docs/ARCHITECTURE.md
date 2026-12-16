@@ -44,7 +44,7 @@ crates/
                            variations, edits, analysis extras (per layer,
                            solo, mute, picture) and file listings; the path
                            rules (`root`), the named commands (`commands`),
-                           the shared Undo history (`project`, `history`)
+                           shared Undo and recovery (`project`, `history`, `transaction`)
                            and writing files in one step (`save`); a
                            rendered WAV's facts file (`asset`), writing and
                            checking OGG music (`ogg`), `expect`
@@ -604,7 +604,9 @@ memory when two programs share it, so each change is one JSON file,
 whole text before and after, a title, who made it (`person`, `agent` or
 `outside`) and when. Undone steps move to `history/undone/` until Redo or
 the next change. Edits with the same `stroke` number from the same maker
-join one step (a slider drag). The newest 500 steps are kept. A deleted
+join one step (a slider drag). Returning every file in the drag to its
+original bytes removes that step and returns no step or revision. The
+previous edit keeps its identity. The newest 500 steps are kept. A deleted
 file is also copied to `.duck-echo/recycle/`. The step's time is only
 metadata: nothing rendered reads it.
 
@@ -618,7 +620,7 @@ return the revision of the step they moved.
 Each new step stores a fresh 128-bit ID. Merging a slider save into the
 same step replaces its revision. A step number can be reused, even for
 an identical edit by the same author in the same second. Undo and Redo
-move the same step file, preserving its revision across restarts. For
+move the original step bytes, preserving the revision across restarts. For
 older files without a revision, use the step number and SHA-256 of the
 original step bytes. Reading them requires no migration. The history
 list only loads the requested steps. No ID enters a recipe or render.
@@ -635,11 +637,58 @@ Omitting the argument keeps global Undo, as used by Ctrl+Z.
 lock on `.duck-echo/writer`. The file stays in place so that all writers
 lock the same file. Closing the handle or exiting releases the lock.
 While holding it, the writer also creates the original `.duck-echo/lock`
-marker exclusively for compatibility. A marker older than ten seconds
-can be reclaimed only after taking the OS lock. A slow or suspended
-writer therefore keeps its turn. A waiter gives up after 20 seconds.
-Update all participating programs to get this protection. Older builds
-only check the marker's age.
+marker exclusively for compatibility. After a crash, the next OS lock
+holder can reclaim a marker tagged by this protocol immediately. An
+untagged marker still needs to be over ten seconds old. A live writer
+keeps its turn even when suspended. Waiters give up after 20 seconds.
+Use matching builds for all writers. An older binary cannot recover or
+honour a pending journal.
+
+**Crash recovery** (`transaction.rs`). The unit of work is one shared
+edit, Undo or Redo. A command script still commits each edit separately.
+An outside edit observed before a command is its own history operation.
+The journal lives beside `history` in the project's storage folder,
+including the alternative folder used for Duck Forge.
+
+1. With the writer lock held, recover any previous operation. Plan the
+   documents, recycle entry, affected history records, invalidated Redos
+   and history trimming in memory. Check the old bytes, including absent
+   destinations. Refuse an Undo or Redo across mismatched stack numbers.
+2. Flush and atomically publish `pending.json` before changing any
+   target. Version 1 stores a list of typed targets and their exact
+   `before` and `after` UTF-8 contents. Only explicit JSON null means
+   absence. SHA-256 covers the compact serialized change list. The
+   checksum detects damage and provides no authentication.
+3. Recheck each old value immediately before replacing or removing it.
+   After all updates, verify every new value and the journal itself.
+   **Unlinking the journal commits the edit.** Unix also syncs parent
+   directories. An error syncing the final unlink reports that the edit
+   committed with uncertain durability. Check History before retrying.
+4. On a pre-commit failure, or when opening with a pending journal,
+   validate the entire record and every target before undoing any work.
+   Each target must match one of its two recorded states. Restore in
+   reverse order, skipping files already restored. Verify the old state
+   and remove the journal last. The same procedure can run again after
+   any interruption, including halfway through the repair.
+
+A single writer needs at most one pending record. This avoids a database,
+a migration, a separate progress file and copying untouched history.
+The temporary cost scales with the files changed and the branch being
+discarded. Recovery checks paths through `Root` and rejects duplicate or
+redirected targets. Unexpected bytes, an unsupported or corrupt journal,
+or an unresolved I/O error stop editing. Keep the evidence and see
+[Recovering a project](HISTORY_RECOVERY.md).
+
+`Project::read_lock` holds a shared lock while reading History, project
+snapshots for edits, and Studio scans and document loads. It checks for
+recovery again after acquiring the lock and releases it before any
+writer lock. A fresh folder with no writer file can be opened without
+creating metadata. CLI project commands and MCP startup and requests
+check for pending work. Studio can pause and retry with drafts in memory.
+These operations run outside audio processing. Standalone render/export
+paths and programs that ignore the lock have no multi-file snapshot
+guarantee. A third-party write racing the final check and rename cannot
+be excluded with portable filesystem operations.
 
 **Concurrent saves.** A change works out its new text without holding
 anything, then takes the project lock, reads the files again and writes

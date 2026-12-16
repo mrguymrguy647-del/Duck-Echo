@@ -42,6 +42,7 @@ use eframe::egui::{self, Color32, RichText};
 use serde_json::{Value, json};
 
 use crate::controls::{self, Edit};
+use crate::together::read;
 
 /// While a slider is dragged, the file is saved at most this often.
 pub const SAVE_EVERY: Duration = Duration::from_millis(200);
@@ -62,8 +63,10 @@ struct Drag {
     path: String,
     /// The value it is at now.
     value: Value,
-    /// The value last saved, and when.
-    saved: Option<(Value, Instant)>,
+    /// The value confirmed on disk.
+    saved: Option<Value>,
+    /// Throttle failed attempts too. Release or Home can retry the same value.
+    attempted: Option<(Value, Instant)>,
 }
 
 /// A finished render of the sound, from the background thread.
@@ -222,7 +225,7 @@ pub struct Editor {
     /// The recipe of the newest text that works.
     recipe: Option<Recipe>,
     /// What the editor has seen of the shared history.
-    watch: crate::together::Watch,
+    pub(crate) watch: crate::together::Watch,
     /// Someone else's change to this file, for the three-second note.
     pub visit: Option<crate::together::Visit>,
     /// The file's text when someone else changed it while the person was
@@ -288,7 +291,7 @@ impl Editor {
             || self
                 .drag
                 .as_ref()
-                .is_some_and(|d| d.saved.as_ref().map(|s| &s.0) != Some(&d.value))
+                .is_some_and(|d| d.saved.as_ref() != Some(&d.value))
     }
 
     /// Reloading or undoing someone else's edit must leave a draft
@@ -329,6 +332,9 @@ impl Editor {
     /// The person typed: check the text now, save it a moment after the
     /// typing stops.
     pub fn typed(&mut self, now: Instant) {
+        // The text includes any slider value whose save failed. A later
+        // retry of that slider alone must not replace the new typing.
+        self.drag = None;
         self.typed_at = Some(now);
         self.check_text(true);
     }
@@ -370,7 +376,7 @@ impl Editor {
         }
         if let Some(drag) = &self.drag {
             let due = drag
-                .saved
+                .attempted
                 .as_ref()
                 .is_none_or(|(v, at)| *v != drag.value && now.duration_since(*at) >= SAVE_EVERY);
             if due {
@@ -406,7 +412,10 @@ impl Editor {
             json!({"file": self.rel, "text": self.text, "expected_text": self.saved}),
             None,
         ) {
-            let Ok(disk) = read(root, &self.rel) else {
+            let Some(disk) = self.watch.poll(root, &self.rel, &mut self.gone) else {
+                if self.watch.recovery_problem.is_some() {
+                    self.typed_at = Some(Instant::now());
+                }
                 return Err(why);
             };
             if disk == self.saved {
@@ -430,15 +439,16 @@ impl Editor {
 
     /// Save the held slider's value now.
     fn save_drag(&mut self, root: &Root, now: Instant) -> Result<(), String> {
-        let Some(drag) = self.drag.clone() else {
+        let Some(drag) = &mut self.drag else {
             return Ok(());
         };
         let args = json!({"file": self.rel, "path": drag.path, "value": drag.value});
-        let result = self.run(root, "sound_set", args, Some(drag.stroke));
+        let stroke = drag.stroke;
+        drag.attempted = Some((drag.value.clone(), now));
+        self.run(root, "sound_set", args, Some(stroke))?;
         if let Some(d) = &mut self.drag {
-            d.saved = Some((drag.value.clone(), now));
+            d.saved = Some(d.value.clone());
         }
-        result?;
         self.adopt_file(root);
         Ok(())
     }
@@ -456,7 +466,9 @@ impl Editor {
         if self.drag.as_ref().is_some_and(|d| d.path != path) {
             self.release(root, now)?;
         }
-        if self.typed_at.is_some() {
+        if self.typed_at.is_some()
+            || (self.drag.is_none() && self.text != self.saved && self.works())
+        {
             self.save_typing(root)?;
         }
         if self.drag.is_none() {
@@ -466,6 +478,7 @@ impl Editor {
                 path: path.to_string(),
                 value: value.clone(),
                 saved: None,
+                attempted: None,
             });
         }
         if let Some(d) = &mut self.drag {
@@ -476,7 +489,7 @@ impl Editor {
         let due = self
             .drag
             .as_ref()
-            .and_then(|d| d.saved.as_ref())
+            .and_then(|d| d.attempted.as_ref())
             .is_none_or(|(_, at)| now.duration_since(*at) >= SAVE_EVERY);
         if due {
             self.save_drag(root, now)?;
@@ -487,17 +500,15 @@ impl Editor {
     /// The slider was let go: save its last value (if it is not saved
     /// yet), so the file ends at the value let go on.
     pub fn release(&mut self, root: &Root, now: Instant) -> Result<(), String> {
-        let Some(drag) = self.drag.clone() else {
+        let Some(drag) = &self.drag else {
             return Ok(());
         };
-        let result = if drag.saved.as_ref().map(|s| &s.0) != Some(&drag.value) {
-            self.save_drag(root, now)
-        } else {
-            Ok(())
-        };
+        if drag.saved.as_ref() != Some(&drag.value) {
+            self.save_drag(root, now)?;
+        }
         self.drag = None;
         self.read_history(root);
-        result
+        Ok(())
     }
 
     /// Put `value` at `path` in the text the person sees (keeping its
@@ -583,22 +594,19 @@ impl Editor {
     /// Look at the file on disk: if it changed elsewhere and nothing here
     /// is waiting to be saved, show the new text.
     fn look(&mut self, root: &Root) {
-        match read(root, &self.rel) {
-            Ok(text) => {
-                self.gone = false;
-                if text != self.saved && !self.has_local_edits() {
-                    self.saved = text.clone();
-                    self.text = text;
-                    self.check_text(true);
-                    // Who changed it? An AI assistant or another program
-                    // gets the three-second note.
-                    if let Some(visit) = self.watch.changed(root, &self.rel, Instant::now()) {
-                        self.visit = Some(visit);
-                    }
-                    self.read_history(root);
-                }
+        if let Some(text) = self.watch.poll(root, &self.rel, &mut self.gone)
+            && text != self.saved
+            && !self.has_local_edits()
+        {
+            self.saved = text.clone();
+            self.text = text;
+            self.check_text(true);
+            // Who changed it? An AI assistant or another program
+            // gets the three-second note.
+            if let Some(visit) = self.watch.changed(root, &self.rel, Instant::now()) {
+                self.visit = Some(visit);
             }
-            Err(_) => self.gone = true,
+            self.read_history(root);
         }
     }
 
@@ -644,6 +652,14 @@ impl Editor {
     /// Save what waits before global Undo or Redo. Return true to stop
     /// if a save failed or Undo took back an unsaved typing mistake.
     pub fn before_undo(&mut self, root: &Root, now: Instant) -> bool {
+        // Home or Ctrl+Z can arrive before the next poll. Do not flush
+        // or discard a draft while the project cannot be recovered.
+        if self.has_local_edits()
+            && let Err(why) = Project::new(root).recover()
+        {
+            self.watch.recovery_problem = Some(why.to_string());
+            return true;
+        }
         if self.conflict.is_some() {
             // Keep mine or Use theirs first; Undo would only confuse it.
             return true;
@@ -838,14 +854,6 @@ fn new_stroke(count: u64) -> u64 {
         .map(|d| d.as_micros() as u64)
         .unwrap_or(0);
     micros.wrapping_mul(16).wrapping_add(count % 16)
-}
-
-/// Read a file of the project through its path rules.
-fn read(root: &Root, rel: &str) -> Result<String, String> {
-    let path = root
-        .read("file", rel)
-        .map_err(|e| e.into_report().to_string())?;
-    std::fs::read_to_string(&path).map_err(|e| format!("{rel} cannot be read: {e}"))
 }
 
 /// `text` with the suggestion of `issue` put in place of what was written

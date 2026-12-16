@@ -25,6 +25,7 @@ use duck_echo_core::{Arrangement, Song, Sound};
 use duck_echo_tools::root::Root;
 
 use crate::library;
+use crate::together::read;
 
 /// How often the timeline looks at the file for changes made elsewhere.
 pub const LOOK_EVERY: Duration = Duration::from_millis(500);
@@ -418,7 +419,7 @@ pub struct SongView {
     /// The steps of the shared history, newest first.
     pub history: Vec<duck_echo_tools::project::HistoryLine>,
     /// What the timeline has seen of the shared history.
-    watch: crate::together::Watch,
+    pub(crate) watch: crate::together::Watch,
     /// Someone else's change to this song, for the three-second note.
     pub visit: Option<crate::together::Visit>,
 }
@@ -550,40 +551,29 @@ impl SongView {
             return false;
         }
         self.looked_at = now;
-        match read(root, &self.rel) {
-            Ok(text) => {
-                self.gone = false;
-                if text != self.text {
-                    if let Some(visit) = self.watch.changed(root, &self.rel, now) {
-                        self.visit = Some(visit);
-                    }
-                    self.take(root, text);
-                    return self.loaded.is_some();
-                }
-                false
+        if let Some(text) = self.watch.poll(root, &self.rel, &mut self.gone)
+            && text != self.text
+        {
+            if let Some(visit) = self.watch.changed(root, &self.rel, now) {
+                self.visit = Some(visit);
             }
-            Err(_) => {
-                self.gone = true;
-                false
-            }
+            self.take(root, text);
+            return self.loaded.is_some();
         }
+        false
     }
 
     /// Read the file now (after an edit, an Undo or a Redo). Returns true
     /// when the song changed.
     pub fn reload(&mut self, root: &Root) -> bool {
-        match read(root, &self.rel) {
-            Ok(text) if text != self.text => {
-                self.take(root, text);
-                self.selected = None;
-                self.loaded.is_some()
-            }
-            Ok(_) => false,
-            Err(_) => {
-                self.gone = true;
-                false
-            }
+        if let Some(text) = self.watch.poll(root, &self.rel, &mut self.gone)
+            && text != self.text
+        {
+            self.take(root, text);
+            self.selected = None;
+            return self.loaded.is_some();
         }
+        false
     }
 
     /// A one-note song: track `track` playing `what` (a note name or a kit
@@ -667,13 +657,6 @@ impl SongView {
             .iter()
             .find(|p| p.is_about(t, block))
     }
-}
-
-fn read(root: &Root, rel: &str) -> Result<String, String> {
-    let path = root
-        .read("file", rel)
-        .map_err(|e| e.into_report().to_string())?;
-    std::fs::read_to_string(&path).map_err(|e| format!("{rel} cannot be read: {e}"))
 }
 
 #[cfg(test)]

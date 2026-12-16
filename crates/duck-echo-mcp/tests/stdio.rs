@@ -326,6 +326,63 @@ fn guarded_undo_uses_the_revision_returned_by_create_and_edit_after_restart() {
 }
 
 #[test]
+fn damaged_recovery_record_blocks_project_tools_until_repaired() {
+    let root = fresh_root("mcp_recovery");
+    let mut s = started(&root);
+    let copy = json!({"path": "coin.toml", "from": "preset:coin"});
+    let (made, error) = s.call("create", copy);
+    assert!(!error, "{made}");
+    let original = std::fs::read(root.join("coin.toml")).unwrap();
+    let pending = root.join(".duck-echo/pending.json");
+    std::fs::write(&pending, "{").unwrap();
+    // A running server must notice trouble between successive calls.
+    let (report, error) = s.call("list_files", json!({}));
+    assert!(error, "{report}");
+    assert_eq!(report["errors"][0]["path"], ".duck-echo/pending.json");
+    drop(s);
+
+    let mut s = started(&root);
+    assert!(s.request("tools/list", json!({}))["result"]["tools"].is_array());
+    for name in [
+        "get_guide",
+        "get_schema",
+        "list_presets",
+        "list_instruments",
+    ] {
+        let (result, error) = s.call(name, json!({}));
+        assert!(!error, "{name}: {result}");
+    }
+    let edit = json!({"path":"coin.toml", "ops":[{"path":"layers[0].pitch.start","value":"C6"}]});
+    for (name, args) in [
+        ("edit_history", json!({})),
+        ("edit_undo", json!({"expected_revision": made["revision"]})),
+        ("create", json!({"path":"copy.toml", "from":"preset:coin"})),
+        ("edit", edit.clone()),
+        ("validate", json!({"path":"coin.toml"})),
+        ("render", json!({"path":"coin.toml", "output":"coin.wav"})),
+    ] {
+        let (report, error) = s.call(name, args);
+        assert!(error, "{name}: {report}");
+        assert_eq!(report["errors"][0]["code"], "invalid", "{report}");
+        assert_eq!(report["errors"][0]["path"], ".duck-echo/pending.json");
+        assert!(!report.to_string().contains(root.to_str().unwrap()));
+    }
+    assert_eq!(std::fs::read(root.join("coin.toml")).unwrap(), original);
+    assert!(!root.join("copy.toml").exists());
+    assert!(!root.join("coin.wav").exists());
+    assert_eq!(std::fs::read_to_string(&pending).unwrap(), "{");
+
+    // Set aside this synthetic record. The same session can now edit.
+    std::fs::rename(&pending, root.join("broken.json")).unwrap();
+    let (edited, error) = s.call("edit", edit);
+    assert!(!error && edited["revision"].is_string(), "{edited}");
+    let (history, error) = s.call("edit_history", json!({}));
+    assert!(!error, "{history}");
+    assert_eq!(history["steps"][0]["revision"], edited["revision"]);
+    assert_eq!(history["steps"][1]["revision"], made["revision"]);
+}
+
+#[test]
 fn invalid_edits_return_the_report_and_change_nothing() {
     let root = fresh_root("mcp_invalid");
     let mut s = started(&root);

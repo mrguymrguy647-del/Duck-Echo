@@ -25,7 +25,7 @@
 use crate::edit::{apply_edits, document_text, document_text_from, parse_document, EditOp};
 use crate::history::Who;
 use crate::instruments::{self, INSTRUMENT_PREFIX};
-use crate::project::{Done, Plan, Project};
+use crate::project::{Done, Plan, Project, Recycle};
 use crate::{presets, ToolError, PRESET_PREFIX};
 use duck_echo_core::load::{did_you_mean, document_kind, DocumentKind};
 use duck_echo_core::{Code, Format, Issue, Report};
@@ -862,6 +862,7 @@ pub fn run(
     stroke: Option<u64>,
     prefix: &str,
 ) -> Result<Value, ToolError> {
+    project.recover()?;
     let r = Runner {
         project,
         by,
@@ -1559,6 +1560,9 @@ impl Runner<'_, '_> {
                 format!("the {name} instrument"),
             ));
         }
+        // Copy only a committed version, even if a different writer
+        // starts (and then rolls back) after the command's initial check.
+        let _reader = self.project.read_lock()?;
         let path = self.project.root().read(&key, from)?;
         let text = std::fs::read_to_string(&path).map_err(|e| {
             ToolError::failed(Code::Io, format!("cannot read {from}: {e}")).at(&key)
@@ -1688,45 +1692,50 @@ impl Runner<'_, '_> {
 
     fn delete(&self, file: &str) -> Result<Done, ToolError> {
         let (rel, _) = self.doc_path("file", file)?;
-        let mut deleted = String::new();
-        let done =
-            self.project
-                .apply(std::slice::from_ref(&rel), self.by, self.stroke, |texts| {
-                    let Some(text) = &texts[0] else {
-                        return Err(self.not_found("file", &rel));
-                    };
-                    deleted = text.clone();
-                    Ok(Plan {
-                        title: format!("Delete {rel}"),
-                        writes: vec![(rel.clone(), None)],
-                    })
-                })?;
-        self.project.recycle(&rel, &deleted)?;
-        Ok(done)
+        self.project.apply_inner(
+            std::slice::from_ref(&rel),
+            self.by,
+            self.stroke,
+            Recycle::Delete,
+            |texts| {
+                if texts[0].is_none() {
+                    return Err(self.not_found("file", &rel));
+                }
+                Ok(Plan {
+                    title: format!("Delete {rel}"),
+                    writes: vec![(rel.clone(), None)],
+                })
+            },
+        )
     }
 
     fn restore(&self, file: &str) -> Result<Done, ToolError> {
         let (rel, _) = self.doc_path("file", file)?;
-        let Some(text) = self.project.recycled(&rel) else {
-            return Err(ToolError::issue(
-                Issue::error(
-                    Code::NotFound,
-                    format!("{}file", self.prefix),
-                    format!("there is no deleted copy of `{rel}` in the recycle bin"),
-                )
-                .got(rel.clone()),
-            ));
-        };
-        self.project
-            .apply(std::slice::from_ref(&rel), self.by, self.stroke, |texts| {
+        self.project.apply_inner(
+            std::slice::from_ref(&rel),
+            self.by,
+            self.stroke,
+            Recycle::Restore,
+            |texts| {
+                let Some(text) = self.project.recycled_locked(&rel)? else {
+                    return Err(ToolError::issue(
+                        Issue::error(
+                            Code::NotFound,
+                            format!("{}file", self.prefix),
+                            format!("there is no deleted copy of `{rel}` in the recycle bin"),
+                        )
+                        .got(rel.clone()),
+                    ));
+                };
                 if texts[0].is_some() {
                     return Err(self.exists("file", &rel));
                 }
                 Ok(Plan {
                     title: format!("Restore {rel}"),
-                    writes: vec![(rel.clone(), Some(text.clone()))],
+                    writes: vec![(rel.clone(), Some(text))],
                 })
-            })
+            },
+        )
     }
 
     fn set_text(

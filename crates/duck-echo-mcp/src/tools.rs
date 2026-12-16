@@ -684,6 +684,19 @@ fn run(
     name: &str,
     args: &Map<String, Value>,
 ) -> Result<(Value, Vec<Vec<u8>>), ToolError> {
+    // Another writer can stop between requests. These original tools read
+    // project files directly, outside the shared command dispatcher.
+    if !matches!(
+        name,
+        "get_guide"
+            | "get_schema"
+            | "list_presets"
+            | "get_preset"
+            | "list_instruments"
+            | "get_instrument"
+    ) {
+        Project::new(root).recover()?;
+    }
     let plain = |v: Value| Ok((v, Vec::new()));
     match name {
         "get_guide" => {

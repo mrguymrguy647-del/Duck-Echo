@@ -83,6 +83,61 @@ fn send_with_menu(harness: &mut Harness<'static, StudioApp>, item: &str) {
 }
 
 #[test]
+fn open_waits_for_recovery_in_the_games_history_folder() {
+    let dir = folder("recovery");
+    let game = duck_forge(&dir).join("examples/duck_craft");
+    let file = game.join("art/tune.toml");
+    std::fs::create_dir_all(game.join("art")).unwrap();
+    let song = duck_echo_tools::examples::get("four_bars").unwrap().source;
+    std::fs::write(&file, song).unwrap();
+    let opening = studio_app::opening::opening(&file, Some(&dir.join("settings"))).unwrap();
+    let own = opening.own_folder.as_ref().unwrap();
+    std::fs::create_dir_all(own).unwrap();
+    let pending = own.join("pending.json");
+    std::fs::write(&pending, "{").unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(
+        studio_app::opening::opening(&file, Some(&dir.join("settings"))).unwrap(),
+        opening
+    );
+    std::fs::write(&file, song).unwrap();
+
+    let mut harness = harness(StudioApp::opening(settings(&dir), AppMenu::none(), opening));
+    harness.run_steps(2);
+    harness.get_by_label_contains("pending.json");
+    assert!(harness.state().files.is_empty());
+    assert!(harness.state().song_view.is_none());
+    assert!(harness.state().editor.is_none());
+    assert_eq!(std::fs::read_to_string(&pending).unwrap(), "{");
+
+    // Simulate repair and retry the original --open.
+    std::fs::remove_file(&pending).unwrap();
+    harness.get_by_label("Retry recovery").click();
+    harness.run_steps(3);
+    assert!(harness.state().project_problem.is_none());
+    assert_eq!(harness.state().files.len(), 1);
+    assert_eq!(
+        harness.state().song_view.as_ref().unwrap().rel,
+        "art/tune.toml"
+    );
+
+    // A later interrupted edit must not replace the working timeline.
+    std::fs::write(&pending, "{").unwrap();
+    std::fs::write(&file, "[").unwrap();
+    let app = harness.state_mut();
+    let view = app.song_view.as_mut().unwrap();
+    assert!(!view.tick(
+        app.root.as_ref().unwrap(),
+        std::time::Instant::now() + std::time::Duration::from_secs(1)
+    ));
+    assert!(view.problem.is_none() && !view.gone && view.visit.is_none());
+    harness.run_steps(2);
+    harness.get_by_label_contains("pending.json");
+    assert!(!game.join(".duck-echo").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_sound_and_a_song_are_sent_from_their_menus_and_the_game_is_remembered() {
     let dir = folder("menus");
     let forge = duck_forge(&dir);

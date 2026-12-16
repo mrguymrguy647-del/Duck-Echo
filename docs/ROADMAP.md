@@ -968,6 +968,22 @@ Done in Phase 2 step 10 (a person and an agent together):
   slider updates, no-ops, restarts, older histories and outside edits.
   See [Commands and the shared Undo history](ARCHITECTURE.md#commands-and-the-shared-undo-history).
 
+#### Stabilization stage 1, task 2 — crash recovery and transactional history
+
+* [x] Reproduce all six independent review cases. Four failures covered
+  stale Redo, failed Undo, a partial pair save and a net-zero drag.
+* [x] Commit each edit, Undo or Redo together with its history changes,
+  trimming and recycle entry. Recover under the existing OS writer lock.
+  Preserve exact legacy bytes and Task 1 revision checks.
+* [x] Refuse recovery over unexpected edits or damaged records. Keep
+  Studio drafts when storage is unavailable and offer a retry.
+* [x] Exercise child process exits and injected I/O failures during
+  edits, deletion, Undo, Redo and repair. Test real Linux permissions,
+  concurrent openers and CLI, MCP and Studio paths.
+* [ ] Run the [Windows 11 checks](HISTORY_RECOVERY.md#windows-11-checks)
+  on NTFS, including the real Windows sharing tests. Follow up with
+  controlled disk exhaustion and restart tests on a disposable volume.
+
 Lessons for the next builder (step 10):
 
 * **Step numbers come back after an Undo.** The next new step takes the

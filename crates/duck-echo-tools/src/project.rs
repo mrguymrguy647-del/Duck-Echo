@@ -18,8 +18,9 @@
 //!    If the file changed even then (only a program that is not Duck Echo
 //!    can do that), the change is refused with a plain message, and
 //!    nothing is written. The other program's change is always kept.
-//! 4. Files are written with [`crate::save::write_atomic`], so nobody ever
-//!    reads half of one, and each change becomes one step in the history.
+//! 4. The document and history replacements share one rollback journal.
+//!    Any interruption is reconciled before the next write or History read.
+//!    See `transaction.rs` for the commit point and outside-edit checks.
 //!
 //! A file whose text is not what the history last wrote was changed
 //! outside Duck Echo. That change becomes a step of its own ("Changed
@@ -28,9 +29,11 @@
 
 use crate::history::{now_seconds, FileChange, History, Step, Who};
 use crate::root::Root;
+use crate::transaction::{self, document, no_link, read_text, Target, Transaction};
 use crate::ToolError;
 use duck_echo_core::{Code, Issue};
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -38,6 +41,9 @@ use std::time::{Duration, Instant};
 const STALE_LOCK: Duration = Duration::from_secs(10);
 /// How long a change waits for another program's lock before giving up.
 const LOCK_WAIT: Duration = Duration::from_secs(20);
+/// This marker is only made while holding the OS lock. A new holder
+/// can reclaim it immediately after a crash. Older markers still wait.
+const MARKER: &[u8] = b"Duck Echo OS writer v1\n";
 
 /// A project folder, through the path rules of its [`Root`].
 pub struct Project<'r> {
@@ -66,6 +72,14 @@ pub struct Plan {
     /// Each file to write (relative to the project) and its new text;
     /// `None` deletes the file.
     pub writes: Vec<(String, Option<String>)>,
+}
+
+/// Deleting and restoring consult the recycle bin under the writer lock.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recycle {
+    None,
+    Delete,
+    Restore,
 }
 
 /// What a change did.
@@ -130,17 +144,6 @@ impl From<&Step> for HistoryLine {
     }
 }
 
-fn read_text(path: &Path) -> Result<Option<String>, ToolError> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(ToolError::failed(
-            Code::Io,
-            format!("cannot read {}: {e}", path.display()),
-        )),
-    }
-}
-
 impl<'r> Project<'r> {
     /// The project in `root`'s folder.
     pub fn new(root: &'r Root) -> Self {
@@ -161,15 +164,50 @@ impl<'r> Project<'r> {
         History::new(self.own_dir().join("history"))
     }
 
-    /// A file's full path from its name in the history. The name was
-    /// checked by [`Root::write`] when the step was made, and is joined
-    /// one plain part at a time.
-    fn full(&self, rel: &str) -> PathBuf {
-        let mut path = self.root.dir().to_path_buf();
-        for part in rel.split('/').filter(|p| !p.is_empty() && *p != ".") {
-            path.push(part);
+    /// Roll back an interrupted operation if present. No write access
+    /// is needed to open an intact project. Writers also check under lock.
+    pub fn recover(&self) -> Result<(), ToolError> {
+        if transaction::pending(self.root)? {
+            drop(self.lock()?);
         }
-        path
+        Ok(())
+    }
+
+    /// Read a stable snapshot of the project. A reader that encounters
+    /// a journal drops its shared lock before taking the writer lock.
+    /// Keep the returned handle only while reading. Drop it before
+    /// calling any other project method, especially a write. A fresh
+    /// project without a lock file returns None.
+    pub fn read_lock(&self) -> Result<Option<std::fs::File>, ToolError> {
+        let writer = self.own_dir().join("writer");
+        let start = Instant::now();
+        loop {
+            self.recover()?;
+            no_link(&writer)?;
+            let file = match std::fs::File::open(&writer) {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => {
+                    return Err(ToolError::failed(
+                        Code::Io,
+                        format!("cannot open project lock: {e}"),
+                    ))
+                }
+            };
+            match fs4::FileExt::try_lock_shared(&file) {
+                Ok(()) if !transaction::pending(self.root)? => return Ok(Some(file)),
+                Ok(()) => continue,
+                Err(fs4::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(e) => {
+                    return Err(ToolError::failed(
+                        Code::Io,
+                        format!("cannot read locked project: {e}"),
+                    ))
+                }
+            }
+        }
     }
 
     /// The name a file is kept under in the history: relative to the
@@ -180,14 +218,18 @@ impl<'r> Project<'r> {
 
     /// Take the project's lock, waiting while another program holds it.
     fn lock(&self) -> Result<Lock, ToolError> {
-        self.lock_with_timeout(LOCK_WAIT)
+        let guard = self.lock_with_timeout(LOCK_WAIT)?;
+        transaction::recover_locked(self.root)?;
+        Ok(guard)
     }
 
     fn lock_with_timeout(&self, timeout: Duration) -> Result<Lock, ToolError> {
         let dir = self.own_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| {
-            ToolError::failed(Code::Io, format!("cannot create {}: {e}", dir.display()))
-        })?;
+        no_link(&dir)?;
+        no_link(&dir.join("writer"))?;
+        no_link(&dir.join("lock"))?;
+        no_link(&dir.join("history"))?;
+        transaction::ensure_dir(&dir)?;
         let started = Instant::now();
         let wait = || {
             if started.elapsed() >= timeout {
@@ -229,11 +271,15 @@ impl<'r> Project<'r> {
                 .create_new(true)
                 .open(&path)
             {
-                Ok(_) => {
-                    return Ok(Lock {
+                Ok(mut file) => {
+                    let guard = Lock {
                         path,
                         _writer: writer,
-                    })
+                    };
+                    file.write_all(MARKER).map_err(|e| {
+                        ToolError::failed(Code::Io, format!("cannot mark project lock: {e}"))
+                    })?;
+                    return Ok(guard);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     let old = std::fs::metadata(&path)
@@ -241,7 +287,9 @@ impl<'r> Project<'r> {
                         .ok()
                         .and_then(|t| t.elapsed().ok())
                         .is_some_and(|age| age > STALE_LOCK);
-                    if old && std::fs::remove_file(&path).is_ok() {
+                    if (old || std::fs::read(&path).is_ok_and(|v| v == MARKER))
+                        && std::fs::remove_file(&path).is_ok()
+                    {
                         continue;
                     }
                     wait()?;
@@ -269,7 +317,7 @@ impl<'r> Project<'r> {
         let history = self.history();
         let _lock = self.lock()?;
         let before = history.newest()?.map(|s| s.number);
-        let now = read_text(&self.full(rel))?;
+        let now = read_text(&document(self.root, rel)?)?;
         self.note_outside(&history, rel, &now)?;
         let after = history.newest()?.map(|s| s.number);
         Ok(after != before)
@@ -285,14 +333,26 @@ impl<'r> Project<'r> {
     ) -> Result<(), ToolError> {
         if let Some(known) = history.last_known(rel)? {
             if &known != now {
-                history.record_outside(FileChange {
-                    path: rel.to_string(),
-                    before: known,
-                    after: now.clone(),
-                })?;
+                self.record_outside(
+                    history,
+                    FileChange {
+                        path: rel.to_string(),
+                        before: known,
+                        after: now.clone(),
+                    },
+                )?;
             }
         }
         Ok(())
+    }
+
+    fn record_outside(&self, history: &History, change: FileChange) -> Result<(), ToolError> {
+        let title = format!("Changed outside Duck Echo: {}", change.path);
+        let mut step = Step::new(title, Who::Outside, None)?;
+        step.files.push(change);
+        let mut tx = Transaction::default();
+        history.plan_record(&mut tx, step)?;
+        tx.execute(self.root)
     }
 
     /// Make one change, keeping the rule "no change is ever lost".
@@ -307,10 +367,26 @@ impl<'r> Project<'r> {
         reads: &[String],
         by: Who,
         stroke: Option<u64>,
+        plan: impl FnMut(&[Option<String>]) -> Result<Plan, ToolError>,
+    ) -> Result<Done, ToolError> {
+        self.apply_inner(reads, by, stroke, Recycle::None, plan)
+    }
+
+    /// Only file_delete recycles the old contents. A rename also has a
+    /// deletion in its plan, but should not create a recycle entry.
+    pub(crate) fn apply_inner(
+        &self,
+        reads: &[String],
+        by: Who,
+        stroke: Option<u64>,
+        recycle: Recycle,
         mut plan: impl FnMut(&[Option<String>]) -> Result<Plan, ToolError>,
     ) -> Result<Done, ToolError> {
         let read_all = || -> Result<Vec<Option<String>>, ToolError> {
-            reads.iter().map(|rel| read_text(&self.full(rel))).collect()
+            reads
+                .iter()
+                .map(|rel| read_text(&document(self.root, rel)?))
+                .collect()
         };
         let check_writes = |planned: &Plan| {
             for (rel, _) in &planned.writes {
@@ -321,10 +397,22 @@ impl<'r> Project<'r> {
             }
         };
         // First try: work the change out without holding the lock.
-        let before = read_all()?;
+        let before = {
+            let _reader = self.read_lock()?;
+            read_all()?
+        };
+        // file_restore must choose the latest entry while locked. A
+        // second delete could otherwise go unnoticed if a file was both
+        // recreated and deleted between the two reads.
+        let lock = (recycle == Recycle::Restore)
+            .then(|| self.lock())
+            .transpose()?;
         let mut planned = plan(&before)?;
         check_writes(&planned);
-        let _lock = self.lock()?;
+        let _lock = match lock {
+            Some(guard) => guard,
+            None => self.lock()?,
+        };
         let mut now = read_all()?;
         if now != before {
             // Another program saved first. Work the change out again on its
@@ -352,27 +440,28 @@ impl<'r> Project<'r> {
             self.note_outside(&history, rel, text)?;
         }
         let mut edit = Step::new(planned.title.clone(), by, stroke)?;
-        for (rel, text) in &planned.writes {
-            let path = self.full(rel);
-            let old = &now[reads.iter().position(|r| r == rel).expect("checked")];
-            if old == text {
+        let mut tx = Transaction::default();
+        for (rel, text) in planned.writes {
+            let old = &now[reads.iter().position(|r| *r == rel).expect("checked")];
+            if old == &text {
                 continue;
             }
-            match text {
-                Some(text) => crate::save::write_atomic(&path, text.as_bytes())?,
-                None => std::fs::remove_file(&path).map_err(|e| {
-                    ToolError::failed(Code::Io, format!("cannot delete {rel}: {e}"))
-                })?,
+            tx.push(Target::Document(rel.clone()), old.clone(), text.clone());
+            if recycle == Recycle::Delete && text.is_none() {
+                if let Some(original) = old {
+                    self.plan_recycle(&mut tx, &rel, original)?;
+                }
             }
             edit.files.push(FileChange {
-                path: rel.clone(),
+                path: rel,
                 before: old.clone(),
-                after: text.clone(),
+                after: text,
             });
         }
         let names = edit.files.iter().map(|c| c.path.clone()).collect();
         let revision = edit.revision.clone();
-        let step = history.record(edit)?;
+        let step = history.plan_record(&mut tx, edit)?;
+        tx.execute(self.root)?;
         Ok(Done {
             ok: true,
             done: planned.title,
@@ -415,7 +504,7 @@ impl<'r> Project<'r> {
             ));
         };
         self.swap(&history, &step, Direction::Undo, by)?;
-        history.mark_undone(&step)?;
+
         Ok(Done {
             ok: true,
             done: format!("Undid: {}", step.title),
@@ -436,7 +525,7 @@ impl<'r> Project<'r> {
             ));
         };
         self.swap(&history, &step, Direction::Redo, by)?;
-        history.mark_redone(&step)?;
+
         Ok(Done {
             ok: true,
             done: format!("Redid: {}", step.title),
@@ -455,6 +544,7 @@ impl<'r> Project<'r> {
         way: Direction,
         _by: Who,
     ) -> Result<(), ToolError> {
+        history.check_branch()?;
         let expected = |c: &FileChange| match way {
             Direction::Undo => c.after.clone(),
             Direction::Redo => c.before.clone(),
@@ -465,7 +555,7 @@ impl<'r> Project<'r> {
         };
         let mut changed = Vec::new();
         for change in &step.files {
-            let now = read_text(&self.full(&change.path))?;
+            let now = read_text(&document(self.root, &change.path)?)?;
             if now != expected(change) {
                 changed.push((change.path.clone(), now));
             }
@@ -474,13 +564,16 @@ impl<'r> Project<'r> {
             let names: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
             if way == Direction::Undo {
                 for (rel, now) in &changed {
-                    history.record_outside(FileChange {
-                        path: rel.clone(),
-                        before: expected(
-                            step.files.iter().find(|c| &c.path == rel).expect("listed"),
-                        ),
-                        after: now.clone(),
-                    })?;
+                    self.record_outside(
+                        history,
+                        FileChange {
+                            path: rel.clone(),
+                            before: expected(
+                                step.files.iter().find(|c| &c.path == rel).expect("listed"),
+                            ),
+                            after: now.clone(),
+                        },
+                    )?;
                 }
                 return Err(ToolError::failed(
                     Code::Invalid,
@@ -500,28 +593,23 @@ impl<'r> Project<'r> {
                 ),
             ));
         }
+        let mut tx = Transaction::default();
         for change in &step.files {
-            let path = self.full(&change.path);
-            match wanted(change) {
-                Some(text) => crate::save::write_atomic(&path, text.as_bytes())?,
-                None => {
-                    if path.exists() {
-                        std::fs::remove_file(&path).map_err(|e| {
-                            ToolError::failed(
-                                Code::Io,
-                                format!("cannot delete {}: {e}", change.path),
-                            )
-                        })?;
-                    }
-                }
-            }
+            tx.push(
+                Target::Document(change.path.clone()),
+                expected(change),
+                wanted(change),
+            );
         }
-        Ok(())
+        history.plan_move(&mut tx, step, way == Direction::Undo)?;
+        tx.execute(self.root)
     }
 
     /// The history, newest first, at most `limit` lines of each list.
     pub fn history_list(&self, limit: usize) -> Result<HistoryList, ToolError> {
         let history = self.history();
+        let _reader = self.read_lock()?;
+        no_link(&self.own_dir().join("history"))?;
         Ok(HistoryList {
             steps: history
                 .recent(limit)?
@@ -536,41 +624,84 @@ impl<'r> Project<'r> {
         })
     }
 
-    /// Keep a copy of a file that is being deleted in the project's
-    /// recycle bin, so it can be restored even after the step that deleted
-    /// it is no longer in the history.
-    pub fn recycle(&self, rel: &str, text: &str) -> Result<(), ToolError> {
+    fn plan_recycle(&self, tx: &mut Transaction, rel: &str, text: &str) -> Result<(), ToolError> {
         let dir = self.own_dir().join("recycle");
+        no_link(&dir)?;
+        let mut last = 0u64;
+        let io = |e| ToolError::failed(Code::Io, format!("cannot list recycle bin: {e}"));
+        match std::fs::read_dir(&dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let name = entry.map_err(io)?.file_name();
+                    if let Some(n) = name
+                        .to_string_lossy()
+                        .split('-')
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                    {
+                        last = last.max(n);
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(e)),
+        }
+        let next = last
+            .checked_add(1)
+            .ok_or_else(|| ToolError::failed(Code::Invalid, "Recycle entry number overflow"))?;
         let entry = Recycled {
-            path: rel.to_string(),
-            text: text.to_string(),
+            path: rel.into(),
+            text: text.into(),
             time: now_seconds(),
         };
-        let n = std::fs::read_dir(&dir).into_iter().flatten().count();
-        let file = dir.join(format!("{:06}-{}.json", n + 1, crate::file_safe(rel)));
-        crate::save::write_atomic(
-            &file,
-            serde_json::to_string_pretty(&entry)
-                .expect("json")
-                .as_bytes(),
-        )
+        tx.push(
+            Target::Recycle(next, crate::file_safe(rel)),
+            None,
+            Some(serde_json::to_string_pretty(&entry).expect("json")),
+        );
+        Ok(())
     }
 
     /// The newest copy of `rel` in the recycle bin.
     pub fn recycled(&self, rel: &str) -> Option<String> {
+        let _reader = self.read_lock().ok()?;
+        self.recycled_locked(rel).ok()?
+    }
+
+    pub(crate) fn recycled_locked(&self, rel: &str) -> Result<Option<String>, ToolError> {
         let dir = self.own_dir().join("recycle");
-        let mut names: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "json"))
-            .collect();
-        names.sort();
-        names.iter().rev().find_map(|p| {
-            let entry: Recycled = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
-            (entry.path == rel).then_some(entry.text)
-        })
+        no_link(&dir)?;
+        let io = |e| ToolError::failed(Code::Io, format!("cannot read recycle bin: {e}"));
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(io(e)),
+        };
+        let suffix = format!("-{}.json", crate::file_safe(rel));
+        let mut files = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(io)?;
+            if let Some(n) = entry
+                .file_name()
+                .to_string_lossy()
+                .strip_suffix(&suffix)
+                .and_then(|s| s.parse::<u64>().ok())
+            {
+                files.push((n, entry.path()));
+            }
+        }
+        files.sort_unstable();
+        for (_, path) in files.into_iter().rev() {
+            no_link(&path)?;
+            let entry: Recycled = serde_json::from_str(&std::fs::read_to_string(path).map_err(io)?)
+                .map_err(|e| {
+                    ToolError::failed(Code::Invalid, format!("damaged recycle entry: {e}"))
+                })?;
+            if entry.path == rel {
+                return Ok(Some(entry.text));
+            }
+        }
+        Ok(None)
     }
 }
 

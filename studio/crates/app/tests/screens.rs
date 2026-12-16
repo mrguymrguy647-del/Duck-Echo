@@ -116,6 +116,91 @@ fn until(harness: &mut Harness<'static, StudioApp>, what: &str, done: impl Fn(&S
 }
 
 #[test]
+fn home_keeps_a_valid_draft_after_a_failed_save_without_a_pending_journal() {
+    let dir = folder("failed-save");
+    let mut studio = app(&dir, AppMenu::none());
+    studio.make_copy("preset:coin", "coin");
+    studio.open_sound("coin.toml");
+    let file = studio.project.join("coin.toml");
+    let before = std::fs::read_to_string(&file).unwrap();
+    let draft = format!("{before}\n# keep this comment\n");
+    let editor = studio.editor.as_mut().unwrap();
+    editor.text.clone_from(&draft);
+    editor.typed(std::time::Instant::now());
+    assert!(editor.works());
+
+    // Block a save without depending on platform-specific permissions.
+    let history = studio.project.join(".duck-echo/history");
+    let backup = history.with_extension("backup");
+    std::fs::rename(&history, &backup).unwrap();
+    std::fs::write(&history, "not a directory").unwrap();
+    studio.close_editor();
+    assert_eq!(studio.editor.as_ref().unwrap().text, draft);
+    assert!(studio.note_is_problem);
+    assert!(!studio.project.join(".duck-echo/pending.json").exists());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+    std::fs::remove_file(&history).unwrap();
+    std::fs::rename(&backup, &history).unwrap();
+    studio.close_editor();
+    assert!(studio.editor.is_none());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), draft);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn recovery_keeps_the_last_good_scan_and_the_persons_draft() {
+    let dir = folder("recovery");
+    let mut studio = app(&dir, AppMenu::none());
+    studio.make_copy("preset:coin", "coin");
+    studio.open_sound("coin.toml");
+    let file = studio.project.join("coin.toml");
+    let original = std::fs::read_to_string(&file).unwrap();
+    let pending = studio.project.join(".duck-echo/pending.json");
+    std::fs::write(&pending, "{").unwrap();
+    std::fs::write(&file, "# interrupted edit").unwrap();
+    let editor = studio.editor.as_mut().unwrap();
+    let draft = format!("{original}\n[");
+    editor.text.clone_from(&draft);
+    let now = std::time::Instant::now();
+    editor.typed(now);
+    // Home can arrive before the next scheduled poll.
+    studio.close_editor();
+    let editor = studio.editor.as_mut().unwrap();
+    assert_eq!(editor.text, draft);
+    editor.tick(
+        studio.root.as_ref().unwrap(),
+        now + std::time::Duration::from_secs(1),
+    );
+    assert!(editor.visit.is_none() && !editor.gone);
+    let mut harness = harness(studio, true);
+    harness.run_steps(2);
+    harness.get_by_label_contains("pending.json");
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.run_steps(2);
+    assert_eq!(harness.state().editor.as_ref().unwrap().text, draft);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "# interrupted edit"
+    );
+    harness.state_mut().rescan();
+    assert_eq!(harness.state().files[0].text, original);
+    assert!(harness.state().undo_title.is_none());
+    assert!(app(&dir, AppMenu::none()).files.is_empty());
+
+    // Simulate a repaired project. Neither rescan nor retry drops the draft.
+    std::fs::write(&file, &original).unwrap();
+    std::fs::remove_file(&pending).unwrap();
+    harness.get_by_label("Retry recovery").click();
+    harness.run_steps(3);
+    assert!(harness.state().project_problem.is_none());
+    assert!(harness.state().undo_title.is_some());
+    assert_eq!(harness.state().editor.as_ref().unwrap().text, draft);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn home_shows_my_sounds_and_the_gallery_with_its_categories() {
     let dir = folder("home");
     let mut harness = harness(app(&dir, AppMenu::none()), true);

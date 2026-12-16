@@ -47,8 +47,12 @@ impl StudioApp {
 
     /// Back to Home: save what waits, stop the sound.
     pub fn close_editor(&mut self) {
-        if let (Some(editor), Some(root)) = (&mut self.editor, &self.root) {
-            let _ = editor.before_undo(root, Instant::now());
+        if let (Some(editor), Some(root)) = (&mut self.editor, &self.root)
+            && editor.before_undo(root, Instant::now())
+            && editor.has_local_edits()
+        {
+            self.warn("Your edits could not be saved. The sound is still open.".into());
+            return;
         }
         if self
             .playing

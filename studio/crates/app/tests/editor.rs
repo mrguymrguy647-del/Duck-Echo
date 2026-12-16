@@ -96,6 +96,37 @@ fn a_drag_through_200_values_in_one_second_saves_at_most_6_times_as_one_undo_ste
 }
 
 #[test]
+fn a_failed_slider_save_and_release_keep_the_final_value_for_retry() {
+    let (dir, root) = project("drag-retry");
+    let mut editor = Editor::open(&root, "coin.toml").unwrap();
+    let before = steps(&root);
+    let start = Instant::now();
+    let path = "layers[0].volume";
+    editor.slide(&root, path, json!(0.5), start).unwrap();
+    let history = dir.join(".duck-echo/history");
+    let backup = history.with_extension("backup");
+    std::fs::rename(&history, &backup).unwrap();
+    std::fs::write(&history, "not a directory").unwrap();
+    let now = start + SAVE_EVERY;
+    assert!(editor.slide(&root, path, json!(0.6), now).is_err());
+    assert!(editor.unsaved());
+    assert!(editor.release(&root, now).is_err());
+    assert!(editor.unsaved());
+    assert!(editor.text.contains("volume = 0.6"));
+    assert!(file(&dir).contains("volume = 0.5"));
+    // A failed save should not be retried on every frame.
+    assert_eq!(editor.tick(&root, now + SAVE_EVERY), None);
+
+    std::fs::remove_file(&history).unwrap();
+    std::fs::rename(&backup, &history).unwrap();
+    editor.release(&root, now + SAVE_EVERY).unwrap();
+    assert!(!editor.unsaved());
+    assert!(file(&dir).contains("volume = 0.6"));
+    assert_eq!(steps(&root), before + 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_held_slider_that_stops_moving_is_saved_by_the_next_frame() {
     let (dir, root) = project("held");
     let mut editor = Editor::open(&root, "coin.toml").unwrap();

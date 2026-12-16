@@ -87,8 +87,10 @@ pub struct StudioApp {
     pub settings: Settings,
     /// Where the person's sounds and songs go.
     pub project: PathBuf,
-    /// Why the project folder could not be made, if it could not.
+    /// Why the project folder could not be made, read or recovered.
     pub project_problem: Option<String>,
+    /// A file requested with --open, waiting for a successful project scan.
+    pub(crate) file_to_open: Option<String>,
     /// The speakers, opened when something first plays.
     pub speakers: Speakers,
     /// What plays now, if anything: `preset:coin`, `instrument:piano`,
@@ -164,21 +166,7 @@ impl StudioApp {
         app_menu: AppMenu,
         opening: crate::opening::Opening,
     ) -> StudioApp {
-        let file = opening.file.clone();
-        let mut app = StudioApp::start(settings, app_menu, Some(opening));
-        let kind = std::fs::read_to_string(app.project.join(&file))
-            .map(|text| {
-                duck_echo_core::document_kind(
-                    &text,
-                    duck_echo_core::Format::from_path(std::path::Path::new(&file)),
-                )
-            })
-            .unwrap_or(duck_echo_core::DocumentKind::Recipe);
-        match kind {
-            duck_echo_core::DocumentKind::Song => app.open_song(&file),
-            duck_echo_core::DocumentKind::Recipe => app.open_sound(&file),
-        }
-        app
+        StudioApp::start(settings, app_menu, Some(opening))
     }
 
     /// The app, on the person's project folder or on what `--open` names.
@@ -198,6 +186,7 @@ impl StudioApp {
             .and_then(|o| o.duck_forge.clone())
             .or_else(|| settings.duck_forge());
         let own_folder = opening.as_ref().and_then(|o| o.own_folder.clone());
+        let file_to_open = opening.as_ref().map(|o| o.file.clone());
         let game = opening.and_then(|o| o.game);
         let root = match Root::new(&project) {
             // With the Duck Forge folder, for Send to game, and for a game
@@ -222,6 +211,7 @@ impl StudioApp {
             settings,
             project,
             project_problem,
+            file_to_open,
             speakers: Speakers::default(),
             playing: None,
             root,
@@ -295,6 +285,20 @@ impl StudioApp {
 
         self.ear.at_start();
         let ear_busy = self.ear.poll();
+        // Editors poll the open file instead of scanning the folder. Pause
+        // them too if a writer left a change that needs attention.
+        if let Some(why) = self
+            .editor
+            .as_mut()
+            .and_then(|e| e.watch.recovery_problem.take())
+            .or_else(|| {
+                self.song_view
+                    .as_mut()
+                    .and_then(|v| v.watch.recovery_problem.take())
+            })
+        {
+            self.block_project(why);
+        }
         self.top_bar(ui);
         self.ear_banner(ui);
         if self.update.shows() {
@@ -309,13 +313,27 @@ impl StudioApp {
             }
         }
         self.status_line(ui);
-        self.shortcuts(&ctx);
-        if self.editor.is_some() {
-            egui::CentralPanel::default().show(ui, |ui| self.editor_screen(ui));
-        } else if self.song_view.is_some() {
-            egui::CentralPanel::default().show(ui, |ui| self.song_screen(ui));
+        if self.root.is_some()
+            && let Some(problem) = &self.project_problem
+        {
+            // Keep the editor (including unsaved text) in memory. Do not
+            // run its timers or Undo shortcuts until recovery succeeds.
+            let retry = egui::CentralPanel::default().show(ui, |ui| {
+                ui.label(RichText::new(problem).color(theme::LOOK));
+                ui.button("Retry recovery").clicked()
+            });
+            if retry.inner {
+                self.rescan();
+            }
         } else {
-            egui::CentralPanel::default().show(ui, |ui| self.home(ui));
+            self.shortcuts(&ctx);
+            if self.editor.is_some() {
+                egui::CentralPanel::default().show(ui, |ui| self.editor_screen(ui));
+            } else if self.song_view.is_some() {
+                egui::CentralPanel::default().show(ui, |ui| self.song_screen(ui));
+            } else {
+                egui::CentralPanel::default().show(ui, |ui| self.home(ui));
+            }
         }
         self.dialogs(&ctx);
 
@@ -450,7 +468,9 @@ impl StudioApp {
                     } else {
                         text.strong()
                     });
-                } else if let Some(problem) = &self.project_problem {
+                } else if self.root.is_none()
+                    && let Some(problem) = &self.project_problem
+                {
                     ui.label(RichText::new(problem).color(theme::LOOK));
                 } else {
                     ui.label(

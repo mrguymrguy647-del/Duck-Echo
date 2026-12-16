@@ -184,6 +184,12 @@ and leaves both edits and Redo alone. Review History before deciding
 what to do next. If a text editor changed a file Undo would overwrite,
 Duck Echo records the outside change and stops.
 
+**After a crash**, reopen the same project with the updated Studio or
+run `duck-echo do edit_history` there. Duck Echo rolls back incomplete
+edits when it can verify the files. If recovery stops, keep the project
+and `.duck-echo/pending.json` together. See
+[Recovering a project](docs/HISTORY_RECOVERY.md) before trying again.
+
 Recipes and songs are TOML on disk and JSON in tool calls; both are the same schema.
 Anywhere a recipe is expected, `preset:NAME` names a built-in preset, for
 example `duck-echo render preset:coin -o coin.wav`, and `instrument:NAME`

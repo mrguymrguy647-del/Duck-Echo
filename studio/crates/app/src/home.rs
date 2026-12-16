@@ -37,29 +37,49 @@ impl StudioApp {
         self.note_is_problem = true;
     }
 
+    pub(crate) fn block_project(&mut self, why: String) {
+        self.project_problem = Some(why);
+        self.undo_title = None;
+        self.redo_title = None;
+    }
+
     /// Read the project folder again: the files, and the Undo and Redo
     /// steps' titles.
     pub fn rescan(&mut self) {
-        self.files = library::scan(&self.project);
+        self.last_scan = Some(Instant::now());
+        let Some(root) = &self.root else {
+            return;
+        };
+        // Reading History first recovers any interrupted change, using
+        // the game's own history folder when this window was opened on one.
+        let project = Project::new(root);
+        let result = project.history_list(1).and_then(|list| {
+            let _reader = project.read_lock()?;
+            Ok((list, library::scan(&self.project)))
+        });
+        let (list, files) = match result {
+            Ok(result) => result,
+            Err(why) => {
+                self.block_project(why.to_string());
+                return;
+            }
+        };
+        self.project_problem = None;
+        self.undo_title = list.steps.first().map(|s| s.title.clone());
+        self.redo_title = list.undone.first().map(|s| s.title.clone());
+        self.files = files;
+        if let Some(file) = self.file_to_open.take() {
+            match self.files.iter().find(|f| f.rel == file).map(|f| f.kind) {
+                Some(Kind::Song) => self.open_song(&file),
+                _ => self.open_sound(&file),
+            }
+        }
         if self.game.is_some() {
             // A Duck Forge game: only its recipes, in art/ (its other
             // .json files are the game's own: scenes, sheets, tunes).
             self.files.retain(|f| f.rel.starts_with("art/"));
         }
         self.thumbs.keep_only(&self.files);
-        self.last_scan = Some(Instant::now());
-        let (undo, redo) = match &self.root {
-            Some(root) => match Project::new(root).history_list(1) {
-                Ok(list) => (
-                    list.steps.first().map(|s| s.title.clone()),
-                    list.undone.first().map(|s| s.title.clone()),
-                ),
-                Err(_) => (None, None),
-            },
-            None => (None, None),
-        };
-        self.undo_title = undo;
-        self.redo_title = redo;
     }
 
     /// Run a command as the person, say what happened, and look at the

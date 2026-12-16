@@ -92,6 +92,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    // Leave the protocol and built-in reference tools available on failure.
+    // Project tools retry recovery and report any remaining error as JSON.
+    if let Err(e) = duck_echo_tools::project::Project::new(&root).recover() {
+        eprint!("duck-echo-mcp: {e}");
+    }
     eprintln!("duck-echo-mcp: serving tools for {}", root.dir().display());
     let mut server = protocol::Server::new(root);
     let stdin = std::io::stdin();

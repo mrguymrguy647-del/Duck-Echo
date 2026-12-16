@@ -30,10 +30,13 @@ pub mod mix;
 pub mod notecheck;
 pub mod ogg;
 pub mod project;
+#[cfg(test)]
+mod recovery_tests;
 pub mod root;
 pub mod save;
 pub mod sets;
 pub mod song;
+mod transaction;
 pub mod variants;
 
 pub use measure::{Extras, LayerAnalysis, Measured, Options, TrackAnalysis};

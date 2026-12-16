@@ -16,9 +16,9 @@
 //!
 //! Changes to history (including the check for guarded Undo) happen
 //! under the project lock. A displayed history list can go stale.
-//! Every step file is written with [`crate::save::write_atomic`].
+//! The project commits the history and document changes together.
 
-use crate::save::write_atomic;
+use crate::transaction::{no_link, Target, Transaction};
 use crate::ToolError;
 use duck_echo_core::Code;
 use serde::{Deserialize, Serialize};
@@ -58,8 +58,12 @@ pub struct FileChange {
     /// The file, relative to the project folder, with `/` between parts.
     pub path: String,
     /// The text before the step (`None`: the file did not exist).
+    // Only explicit null denotes absence. A missing field is damaged
+    // history, never authorization to delete a file during Undo.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     pub before: Option<String>,
     /// The text after the step (`None`: the step deleted the file).
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     pub after: Option<String>,
 }
 
@@ -139,6 +143,7 @@ impl History {
     fn numbers_in(dir: &Path) -> Result<Vec<u64>, ToolError> {
         // A missing stack is empty. A failed listing could hide a newer
         // edit, so never use a partial list to pick the step to undo.
+        no_link(dir)?;
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -152,6 +157,12 @@ impl History {
                 .strip_suffix(".json")
                 .and_then(|s| s.parse::<u64>().ok())
             {
+                if n == 0 || name != format!("{n:06}.json").as_str() {
+                    return Err(
+                        ToolError::failed(Code::Invalid, "Invalid history step file name")
+                            .at("history"),
+                    );
+                }
                 out.push(n);
             }
         }
@@ -164,7 +175,12 @@ impl History {
     }
 
     fn read_step(dir: &Path, number: u64) -> Result<Step, ToolError> {
+        Self::read_raw(dir, number).map(|(step, _)| step)
+    }
+
+    fn read_raw(dir: &Path, number: u64) -> Result<(Step, String), ToolError> {
         let path = Self::file_of(dir, number);
+        no_link(&path)?;
         let text = std::fs::read_to_string(&path).map_err(|e| io_error("read", &path, e))?;
         let mut step: Step = serde_json::from_str(&text).map_err(|e| {
             ToolError::failed(
@@ -179,12 +195,7 @@ impl History {
             let hash = crate::asset::sha256_hex(text.as_bytes());
             step.revision = format!("legacy-{number}-{hash}");
         }
-        Ok(step)
-    }
-
-    fn write_step(dir: &Path, step: &Step) -> Result<(), ToolError> {
-        let text = serde_json::to_string_pretty(step).expect("a step serializes");
-        write_atomic(&Self::file_of(dir, step.number), text.as_bytes())
+        Ok((step, text))
     }
 
     /// Every step that can be undone, newest first.
@@ -236,29 +247,24 @@ impl History {
         Ok(None)
     }
 
-    /// Record a change observed on disk, outside Duck Echo.
-    pub(crate) fn record_outside(&self, change: FileChange) -> Result<(), ToolError> {
-        let title = format!("Changed outside Duck Echo: {}", change.path);
-        let mut step = Step::new(title, Who::Outside, None)?;
-        step.files.push(change);
-        self.record(step)?;
-        Ok(())
-    }
-
-    /// Add a step. A step whose stroke matches the newest step's (same
-    /// person or agent) joins it instead: each file keeps its first
-    /// "before" and takes the new "after". A step that changes nothing is
-    /// not kept. Anything waiting for Redo is dropped, as in every editor.
-    /// Returns the number of the step the change ended up in, if any.
-    pub fn record(&self, mut step: Step) -> Result<Option<u64>, ToolError> {
-        step.files.retain(|c| c.before != c.after);
+    /// Build the entire branch change before touching a file. Deleting
+    /// old Redos and installing the new step are one transaction.
+    pub(crate) fn plan_record(
+        &self,
+        tx: &mut Transaction,
+        step: Step,
+    ) -> Result<Option<u64>, ToolError> {
         if step.files.is_empty() {
             return Ok(None);
         }
         let numbers = Self::numbers_in(&self.dir)?;
-        let _ = std::fs::remove_dir_all(self.undone_dir());
-        if let (Some(stroke), Some(&number)) = (step.stroke, numbers.last()) {
-            let mut last = Self::read_step(&self.dir, number)?;
+        let undone = self.undone_dir();
+        for n in Self::numbers_in(&undone)? {
+            let (_, raw) = Self::read_raw(&undone, n)?;
+            tx.push(Target::Undone(n), Some(raw), None);
+        }
+        if let (Some(stroke), Some(&n)) = (step.stroke, numbers.last()) {
+            let (mut last, raw) = Self::read_raw(&self.dir, n)?;
             if last.stroke == Some(stroke) && last.by == step.by {
                 for change in step.files {
                     match last.files.iter_mut().find(|c| c.path == change.path) {
@@ -270,39 +276,71 @@ impl History {
                 last.title = step.title;
                 last.time = step.time;
                 last.revision = step.revision;
-                Self::write_step(&self.dir, &last)?;
-                return Ok(Some(last.number));
+                // Returning the entire drag to its start exposes the
+                // previous real edit, with its original revision.
+                let keep = !last.files.is_empty();
+                tx.push(Target::Active(n), Some(raw), keep.then(|| encode(&last)));
+                return Ok(keep.then_some(n));
             }
         }
-        std::fs::create_dir_all(&self.dir).map_err(|e| io_error("create", &self.dir, e))?;
-        step.number = numbers.last().map_or(1, |n| n + 1);
-        Self::write_step(&self.dir, &step)?;
-        // Keep the newest MOST_STEPS.
-        let total = numbers.len() + 1;
-        if total > MOST_STEPS {
-            for old in &numbers[..total - MOST_STEPS] {
-                let _ = std::fs::remove_file(Self::file_of(&self.dir, *old));
+        let n = numbers
+            .last()
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| ToolError::failed(Code::Invalid, "Undo step number overflow"))?;
+        tx.push(Target::Active(n), None, Some(encode(&step)));
+        for &old in numbers
+            .iter()
+            .take((numbers.len() + 1).saturating_sub(MOST_STEPS))
+        {
+            let (_, raw) = Self::read_raw(&self.dir, old)?;
+            tx.push(Target::Active(old), Some(raw), None);
+        }
+        Ok(Some(n))
+    }
+
+    /// The destination must be absent, even if a previous version left
+    /// an old branch behind. A conflict cannot overwrite either record.
+    pub(crate) fn plan_move(
+        &self,
+        tx: &mut Transaction,
+        step: &Step,
+        undo: bool,
+    ) -> Result<(), ToolError> {
+        let n = step.number;
+        let (dir, source, dest) = if undo {
+            (self.dir.clone(), Target::Active(n), Target::Undone(n))
+        } else {
+            (self.undone_dir(), Target::Undone(n), Target::Active(n))
+        };
+        let (current, raw) = Self::read_raw(&dir, n)?;
+        if &current != step {
+            return Err(ToolError::failed(
+                Code::Conflict,
+                "History changed during Undo or Redo. Review History.",
+            ));
+        }
+        tx.push(source, Some(raw.clone()), None);
+        tx.push(dest, None, Some(raw));
+        Ok(())
+    }
+
+    /// Older builds could leave a stale Redo when invalidation failed.
+    /// Never mix it with a different branch, including after another Undo.
+    pub(crate) fn check_branch(&self) -> Result<(), ToolError> {
+        if let Some(&redo) = Self::numbers_in(&self.undone_dir())?.first() {
+            if let Some(&top) = Self::numbers_in(&self.dir)?.last() {
+                if top.checked_add(1) != Some(redo) {
+                    return Err(ToolError::failed(Code::Conflict,
+                        "Undo and Redo history do not line up. No files were changed. Review History before continuing.").at("history"));
+                }
             }
         }
-        Ok(Some(step.number))
+        Ok(())
     }
+}
 
-    /// Move the newest step to the "undone" folder. The caller has already
-    /// put the files back.
-    pub fn mark_undone(&self, step: &Step) -> Result<(), ToolError> {
-        let dir = self.undone_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| io_error("create", &dir, e))?;
-        crate::save::rename_into_place(
-            &Self::file_of(&self.dir, step.number),
-            &Self::file_of(&dir, step.number),
-        )
-    }
-
-    /// Move a redone step back into the history.
-    pub fn mark_redone(&self, step: &Step) -> Result<(), ToolError> {
-        crate::save::rename_into_place(
-            &Self::file_of(&self.undone_dir(), step.number),
-            &Self::file_of(&self.dir, step.number),
-        )
-    }
+fn encode(step: &Step) -> String {
+    serde_json::to_string_pretty(step).expect("step serializes")
 }

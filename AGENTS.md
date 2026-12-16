@@ -47,6 +47,10 @@ The rules:
   pass it as `expected_revision` to `edit_undo`. A no-op has no revision.
   On `conflict`, stop and review `edit_history`. Never retry unguarded
   or substitute the newest revision. Plain Undo can undo a person's work.
+- On a recovery error, stop writing. Preserve the whole project and
+  `.duck-echo/pending.json`. Never remove a real journal to bypass the
+  error. See `docs/HISTORY_RECOVERY.md`. After an interrupted request,
+  check History before retrying because it may already have committed.
 - `preset:NAME` and `instrument:NAME` work anywhere a file is expected.
 - With `--json`, stdout holds one JSON document, failures too. Each error
   has a `code`, a `path` and often `allowed` and a `suggestion`.

@@ -873,9 +873,8 @@ fn list_commands(json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The project folder of `do` and `run`.
-/// The project folder, with the Duck Forge folder from
-/// `DUCK_ECHO_DUCK_FORGE` when it is set (for game_send and game_list).
+/// Open the project before reading any files, including the script itself.
+/// Use `DUCK_ECHO_DUCK_FORGE` for game_send and game_list when set.
 fn open_root(args: &ProjectArgs) -> Result<Root, ToolError> {
     let root = Root::new(&args.root).map_err(|e| {
         ToolError::issue(duck_echo_core::Issue::error(
@@ -884,6 +883,7 @@ fn open_root(args: &ProjectArgs) -> Result<Root, ToolError> {
             e,
         ))
     })?;
+    Project::new(&root).recover()?;
     let Some(dir) = std::env::var_os(duck_echo_tools::forge::ENV_VARIABLE) else {
         return Ok(root);
     };

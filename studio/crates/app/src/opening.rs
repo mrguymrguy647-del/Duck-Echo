@@ -66,12 +66,43 @@ pub fn opening(file: &Path, settings_folder: Option<&Path>) -> Result<Opening, S
             file.display()
         ));
     }
-    let file = file
-        .canonicalize()
-        .map_err(|e| format!("{} cannot be opened: {e}", file.display()))?;
-    if !file.is_file() {
-        return Err(format!("{} is not a file", file.display()));
+    match file.canonicalize() {
+        Ok(path) if path.is_file() => Ok(project_for(&path, settings_folder)),
+        Ok(path) => Err(format!("{} is not a file", path.display())),
+        Err(e) => {
+            // An interrupted delete or rename can hide the requested file.
+            // Locate its project from the parent, including a game's own
+            // history folder, before deciding the file is really gone.
+            let why = || format!("{} cannot be opened: {e}", file.display());
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(why());
+            }
+            let path = std::path::absolute(file).map_err(|_| why())?;
+            let parent = path
+                .parent()
+                .ok_or_else(why)?
+                .canonicalize()
+                .map_err(|_| why())?;
+            let path = parent.join(path.file_name().ok_or_else(why)?);
+            let opening = project_for(&path, settings_folder);
+            let mut root = duck_echo_tools::root::Root::new(&opening.project)?;
+            if let Some(own) = &opening.own_folder {
+                root = root.with_own_folder(own.clone());
+            }
+            if duck_echo_tools::project::Project::new(&root)
+                .recover()
+                .is_ok()
+                && !path.is_file()
+            {
+                return Err(why());
+            }
+            // A recovery problem is shown in the window, with Retry.
+            Ok(opening)
+        }
     }
+}
+
+fn project_for(file: &Path, settings_folder: Option<&Path>) -> Opening {
     // A Duck Forge game: examples/<game>/ with a main.rs, in a Duck Forge
     // folder. The nearest one above the file.
     let game_dir = file.ancestors().skip(1).find(|dir| {
@@ -86,7 +117,7 @@ pub fn opening(file: &Path, settings_folder: Option<&Path>) -> Result<Opening, S
     });
     let rel = |project: &Path| -> String {
         file.strip_prefix(project)
-            .unwrap_or(&file)
+            .unwrap_or(file)
             .to_string_lossy()
             .replace('\\', "/")
     };
@@ -109,23 +140,23 @@ pub fn opening(file: &Path, settings_folder: Option<&Path>) -> Result<Opening, S
                     .collect();
             let own_folder =
                 settings_folder.map(|s| s.join("projects").join(format!("{game}-{fingerprint}")));
-            Ok(Opening {
+            Opening {
                 file: rel(game_dir),
                 project: game_dir.to_path_buf(),
                 game: Some(game),
                 duck_forge: forge,
                 own_folder,
-            })
+            }
         }
         None => {
             let project = file.parent().unwrap_or(Path::new(".")).to_path_buf();
-            Ok(Opening {
+            Opening {
                 file: rel(&project),
                 project,
                 game: None,
                 duck_forge: None,
                 own_folder: None,
-            })
+            }
         }
     }
 }

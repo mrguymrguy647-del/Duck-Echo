@@ -28,6 +28,20 @@ use crate::theme;
 /// How long the note about someone else's change stays.
 pub const NOTE_TIME: Duration = Duration::from_secs(3);
 
+/// Open, export and poll through the configured project. A blocked
+/// recovery is different from a missing file: keep the last good view.
+pub(crate) fn read(root: &Root, rel: &str) -> Result<String, String> {
+    let _reader = Project::new(root).read_lock().map_err(|e| e.to_string())?;
+    read_file(root, rel)
+}
+
+fn read_file(root: &Root, rel: &str) -> Result<String, String> {
+    let path = root
+        .read("file", rel)
+        .map_err(|e| e.into_report().to_string())?;
+    std::fs::read_to_string(&path).map_err(|e| format!("{rel} cannot be read: {e}"))
+}
+
 /// A change someone else made to the open file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Visit {
@@ -54,6 +68,7 @@ impl Visit {
 #[derive(Debug, Clone, Default)]
 pub struct Watch {
     seen: std::collections::BTreeSet<String>,
+    pub(crate) recovery_problem: Option<String>,
 }
 
 impl Watch {
@@ -65,7 +80,24 @@ impl Watch {
             .unwrap_or_default();
         Watch {
             seen: steps.into_iter().map(|s| s.revision).collect(),
+            recovery_problem: None,
         }
+    }
+
+    /// Poll without treating an unfinished change as a deletion or an
+    /// outside edit. The window shows the problem and offers a retry.
+    pub(crate) fn poll(&mut self, root: &Root, rel: &str, gone: &mut bool) -> Option<String> {
+        let _reader = match Project::new(root).read_lock() {
+            Ok(reader) => reader,
+            Err(why) => {
+                self.recovery_problem = Some(why.to_string());
+                return None;
+            }
+        };
+        self.recovery_problem = None;
+        let text = read_file(root, rel).ok();
+        *gone = text.is_none();
+        text
     }
 
     /// The open file `rel` changed on disk. Record a change no Duck Echo

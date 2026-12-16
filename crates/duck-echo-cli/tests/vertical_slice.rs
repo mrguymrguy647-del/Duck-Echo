@@ -1101,6 +1101,47 @@ fn cli_guarded_undo_preserves_a_persons_volume_in_do_and_run() {
 }
 
 #[test]
+fn cli_checks_recovery_before_reading_a_script_or_editing() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli_recovery");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".duck-echo")).unwrap();
+    let pending = dir.join(".duck-echo/pending.json");
+    std::fs::write(&pending, "{").unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_duck-echo"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    // The missing script would give a different error if read first.
+    let copy = r#"{"from":"preset:coin","to":"coin.toml"}"#;
+    for out in [
+        run(&["run", "script.json"]),
+        run(&["do", "file_copy_from", copy]),
+    ] {
+        assert!(!out.status.success(), "{out:?}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["errors"][0]["code"], "invalid", "{report}");
+        assert_eq!(report["errors"][0]["path"], ".duck-echo/pending.json");
+    }
+    assert!(run(&["guide"]).status.success());
+    assert!(!dir.join("coin.toml").exists());
+    assert_eq!(std::fs::read_to_string(&pending).unwrap(), "{");
+
+    // This fixture has no interrupted edits. Set aside its broken record.
+    std::fs::rename(&pending, dir.join("broken.json")).unwrap();
+    std::fs::write(
+        dir.join("script.json"),
+        r#"[{"do":"file_copy_from","from":"preset:coin","to":"coin.toml"}]"#,
+    )
+    .unwrap();
+    let out = run(&["run", "script.json"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(dir.join("coin.toml").is_file());
+}
+
+#[test]
 fn checked_in_song_schema_is_current() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/song.schema.json");
     let on_disk = std::fs::read_to_string(&path).expect("schema file");

@@ -45,20 +45,31 @@ fn io_error(what: &str, path: &Path, e: std::io::Error) -> ToolError {
 /// disk and then renamed onto `path`. If anything fails, the temporary
 /// file is removed and `path` is left as it was.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
+    write_checked(path, bytes, || Ok(()))
+}
+
+/// Recheck the old contents after flushing the temporary file and again
+/// on every Windows sharing retry, immediately before replacing the name.
+pub(crate) fn write_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl Fn() -> Result<(), ToolError>,
+) -> Result<(), ToolError> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| io_error("create", dir, e))?;
     }
     let temp = temp_path(path);
+    let mut file = std::fs::File::create_new(&temp).map_err(|e| io_error("create", &temp, e))?;
     let written = (|| {
-        let mut file = std::fs::File::create(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()
     })();
+    drop(file);
     if let Err(e) = written {
         let _ = std::fs::remove_file(&temp);
         return Err(io_error("write", path, e));
     }
-    rename_into_place(&temp, path).inspect_err(|_| {
+    rename_checked(&temp, path, check).inspect_err(|_| {
         let _ = std::fs::remove_file(&temp);
     })
 }
@@ -68,8 +79,17 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), ToolError> {
 /// a virus scanner), so a "permission denied" is tried again for about a
 /// second before giving up.
 pub fn rename_into_place(from: &Path, to: &Path) -> Result<(), ToolError> {
+    rename_checked(from, to, || Ok(()))
+}
+
+fn rename_checked(
+    from: &Path,
+    to: &Path,
+    check: impl Fn() -> Result<(), ToolError>,
+) -> Result<(), ToolError> {
     let mut tries = 0;
     loop {
+        check()?;
         match std::fs::rename(from, to) {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && tries < RENAME_TRIES => {
