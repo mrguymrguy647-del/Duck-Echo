@@ -164,12 +164,21 @@ pub fn definitions(models: bool) -> Vec<Value> {
     let mut list = original_definitions();
     list.extend(commands::TABLE.iter().map(command_definition));
     if models {
-        let mut model=tool("model","Offline models and speech preview",
-            "Opt-in speech_preview takes id kokoro-v1 and English text. speech_scene takes id kokoro-v1 and scene with 1-6 lines, 180 characters including separators. Control speed, inserted pauses and synthetic voice preset only. No trained emotions. Returns a disposable WAV name under the model home, no project edits. Test provider actions: register staged model-ID by id. Inspect, verify, load or switch by id. Probe hashes loaded data by id. Poll status while pending or cancel by job. Unload only this session.",
+        let mut model=tool("model","Offline models, speech and song previews",
+            "Opt-in song_preview uses night-pop-v1 with a structured song brief. Vocal mode uses Alemon 3.5 for noncommercial previews only. Instrumental uses a synth lead. Opt-in speech_preview takes id kokoro-v1 and English text. speech_scene takes id kokoro-v1 and scene with 1-6 lines, 180 characters including separators. Control speed, inserted pauses and synthetic voice preset only. No trained emotions. Returns a disposable WAV name under the model home, no project edits. Test provider actions: register staged model-ID by id. Inspect, verify, load or switch by id. Probe hashes loaded data by id. Poll status while pending or cancel by job. Unload only this session.",
             json!({
-                "action":{"enum":["list","register","inspect","verify","load","switch","probe","speech_preview","speech_scene","status","cancel","unload"],"type":"string"},
+                "action":{"enum":["list","register","inspect","verify","load","switch","probe","speech_preview","speech_scene","song_preview","status","cancel","unload"],"type":"string"},
                 "id":{"type":"string","pattern":"^[a-z0-9-]{1,48}$"},
                 "text":{"type":"string","minLength":1,"maxLength":180,"description":"Speech preview only. English letters, spaces and basic punctuation. Spell out numbers."},
+                "song":{"type":"object","required":["description","mode","duration_ms"],"additionalProperties":false,
+                    "properties":{
+                        "description":{"type":"string","enum":["nocturnal synth pop with glass keys","nocturnal synth pop with soft keys"]},
+                        "mode":{"type":"string","enum":["vocal","instrumental"]},
+                        "duration_ms":{"type":"integer","minimum":30000,"maximum":35000,"multipleOf":10},
+                        "lyrics":{"type":"string","maxLength":360,"description":"Vocal only. Six lines of five to nine dictionary syllables."}
+                    },
+                    "oneOf":[{"properties":{"mode":{"const":"vocal"}},"required":["lyrics"]},
+                             {"properties":{"mode":{"const":"instrumental"}},"not":{"required":["lyrics"]}}]},
                 "scene":{"type":"object","required":["lines"],"additionalProperties":false,"properties":{
                     "style":{"enum":["original","alternate"],"default":"original"},
                     "lines":{"type":"array","minItems":1,"maxItems":6,"items":{
@@ -182,7 +191,7 @@ pub fn definitions(models: bool) -> Vec<Value> {
                     }}
                 }},
                 "job":{"type":"integer","minimum":1},
-                "timeout_ms":{"type":"integer","minimum":1,"maximum":30000,"description":"Deadline for load, switch, probe, speech_preview or speech_scene."},
+                "timeout_ms":{"type":"integer","minimum":1,"maximum":180000,"description":"Milliseconds. Up to 180000 for song_preview only, 30000 for other actions."},
                 "fault":{"type":"string","enum":["stall","crash"],"description":"Probe only, deliberately fail the test worker."}
             }), &["action"],false);
         model["annotations"]["idempotentHint"] = false.into();

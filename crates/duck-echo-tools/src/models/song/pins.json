@@ -1,0 +1,72 @@
+[
+  {
+    "key": "dictionary",
+    "file": "alemon-dictionary.dict",
+    "member": "cmudict.dict",
+    "bytes": 3618488,
+    "sha256": "81917843c7f44ce2b094ac63873c2c7a4cf802040792c455ba3ca406891c3d22"
+  },
+  {
+    "key": "phones",
+    "file": "alemon-phones.json",
+    "member": "acoustic_multi_BRE-TEN-VOI.phonemes.json",
+    "bytes": 2177,
+    "sha256": "e8464dbec688bb1890a26ec98915ea2be93c3addeae2dd82b5e38505cbe9bca5"
+  },
+  {
+    "key": "amber",
+    "file": "alemon-amber.emb",
+    "member": "normal.emb",
+    "bytes": 1536,
+    "sha256": "9ea35d03643cfce2490272d37549434d0758af7c9a50ac9399114bb22819e76b"
+  },
+  {
+    "key": "air",
+    "file": "alemon-air.emb",
+    "member": "falsetto.emb",
+    "bytes": 1536,
+    "sha256": "526b2d24fa2487b1f727b0818bd0f4855cad69b8ec4e0283c6d1f4394f72c398"
+  },
+  {
+    "key": "var_amber",
+    "file": "alemon-var-amber.emb",
+    "member": "dsvariance/normal.emb",
+    "bytes": 1536,
+    "sha256": "492cfef7a2e3ddafbf10d749af93b88046f3359575b45cc4f197e049a739674e"
+  },
+  {
+    "key": "var_air",
+    "file": "alemon-var-air.emb",
+    "member": "dsvariance/falsetto.emb",
+    "bytes": 1536,
+    "sha256": "0f6076fdd4aeaa128e0a73e374e9ce4ca6b49f747f657794c764446817c064c6"
+  },
+  {
+    "key": "encoder",
+    "file": "alemon-encoder.onnx",
+    "member": "dsvariance/variance_multi_BRE-TEN-VOI.linguistic.onnx",
+    "bytes": 53847325,
+    "sha256": "a27a4dcce4af6900747308cc166dd94b8bbb6c521340d8cb6ea33b20252e1028"
+  },
+  {
+    "key": "variance",
+    "file": "alemon-variance.onnx",
+    "member": "dsvariance/variance_multi_BRE-TEN-VOI.variance.onnx",
+    "bytes": 23688841,
+    "sha256": "8233d51b96dc200f8c51a44303544570549313b6e68e812f7b155235aaba5830"
+  },
+  {
+    "key": "acoustic",
+    "file": "alemon-acoustic.onnx",
+    "member": "acoustic_multi_BRE-TEN-VOI.onnx",
+    "bytes": 279941981,
+    "sha256": "91b0f14b1e6e89c12e0e52a9cdc4243d064158af8610d42e1de47d5adf8b1061"
+  },
+  {
+    "key": "vocoder",
+    "file": "alemon-vocoder.onnx",
+    "member": "dsvocoder/nsf_hifigan.onnx",
+    "bytes": 56616583,
+    "sha256": "2b938485f58cd5f85ed3db3f4df0abaf972151f39558292a91792b26ee6ce8ac"
+  }
+]

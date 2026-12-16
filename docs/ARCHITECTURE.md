@@ -449,6 +449,13 @@ checks, progress, per-line validation, explicit silence and final assembly.
 One verification pass and one CPU session serve the entire scene. The
 [examples](speech-preview.md#direct-a-scene) cover CLI and MCP.
 
+[Phase 5.3](song-preview.md) adds private stereo song previews. The
+speech and song adapters share the process, verification, supervision
+and publication code in `models/preview.rs`. Rust embeds both adapters.
+The optional song path reuses NumPy for the arrangement and ONNX
+Runtime CPU for a data-only DiffSinger instrument. No new Rust
+dependencies. See [song ownership](phase5-design.md#53-song-preview).
+
 The earlier synthetic voice proposal below remains deferred.
 
 Formant synthesis would add a `formant` source and an optional

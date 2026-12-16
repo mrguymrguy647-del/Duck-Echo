@@ -234,3 +234,44 @@ fn scene_json_is_bounded_and_requires_explicit_speech_access() {
     assert_eq!(value["target"]["line_count"], 3);
     assert_eq!(fs::read_dir(&d.project).unwrap().count(), 0);
 }
+
+#[test]
+fn song_both_modes_require_opt_in_and_only_allow_song_options() {
+    let d = Demo::new("cli-song");
+    for input in [
+        include_str!("../../../examples/song-preview/vocal.json"),
+        include_str!("../../../examples/song-preview/instrumental.json"),
+    ] {
+        let mut song: Value = serde_json::from_str(input).unwrap();
+        d.error(&["song-preview", "other", input], "unsupported_model");
+        d.error(
+            &[
+                "song-preview",
+                "night-pop-v1",
+                input,
+                "--timeout-ms",
+                "180001",
+            ],
+            "invalid_argument",
+        );
+        let out = Command::new(env!("CARGO_BIN_EXE_duck-echo"))
+            .args(["model", "song-preview", "night-pop-v1", input])
+            .env_remove("DUCK_ECHO_SONG_EXCLUSIVE")
+            .env("DUCK_ECHO_MODEL_HOME", &d.home)
+            .current_dir(&d.project)
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(reply["errors"][0]["code"], "exclusive_required");
+        assert_eq!(reply["target"]["mode"], song["mode"]);
+        assert_eq!(reply["outcome"], "failed");
+        song["seed"] = 1.into();
+        d.error(
+            &["song-preview", "night-pop-v1", &song.to_string()],
+            "invalid_argument",
+        );
+    }
+    d.error(&["song-preview", "night-pop-v1", "{"], "invalid_argument");
+    assert_eq!(fs::read_dir(&d.project).unwrap().count(), 0);
+}

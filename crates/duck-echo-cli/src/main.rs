@@ -1502,6 +1502,13 @@ enum ModelAction {
         #[arg(long, default_value_t = 30000)]
         timeout_ms: u64,
     },
+    /// Make a private stereo song from a bounded JSON brief with night-pop-v1.
+    SongPreview {
+        id: String,
+        song: String,
+        #[arg(long, default_value_t = 180000)]
+        timeout_ms: u64,
+    },
     /// Show this process only. A fresh CLI starts unloaded.
     Status,
     /// Release this process only. Cannot unload another host.
@@ -1541,6 +1548,23 @@ fn model(action: ModelAction) -> ExitCode {
             };
             (
                 json!({"action":"speech_scene","id":id,"scene":scene,"timeout_ms":timeout_ms}),
+                None,
+            )
+        }
+        SongPreview {
+            id,
+            song,
+            timeout_ms,
+        } => {
+            let Ok(song) = serde_json::from_str::<serde_json::Value>(&song) else {
+                let error = json!({"ok":false,"pending":false,"state":"unloaded","scope":"one_shot",
+                    "errors":[{"code":"invalid_argument","path":"arguments.song","message":"Invalid song JSON.",
+                    "suggestion":"Pass one song object with mode, description, duration_ms and lyrics for vocal mode."}],"warnings":[]});
+                println!("{error}");
+                return ExitCode::from(2);
+            };
+            (
+                json!({"action":"song_preview","id":id,"song":song,"timeout_ms":timeout_ms}),
                 None,
             )
         }

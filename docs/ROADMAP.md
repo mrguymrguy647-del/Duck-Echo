@@ -25,7 +25,7 @@ cargo run -p duck-echo-cli -- schema > schema/recipe.schema.json
 | 2 | Duck Echo Studio: an app for people, with no terminal | done |
 | 3 | Link with Duck Forge, the game engine | done (Duck Forge's part on its branch `claude/phase3-studio-sounds`) |
 | 4 | Duck Ear: listening models | |
-| 5 | Synthetic voices and optional offline speech and singing | 5.2 directed CPU speech scenes, full Windows verification pending |
+| 5 | Synthetic voices and optional offline speech and singing | 5.3 offline CPU song preview, full Windows verification pending |
 | Later | Sample layers, video editor link | |
 
 Where the unfinished Phase 0 tasks went:
@@ -1712,6 +1712,22 @@ GPU work and larger engines separate.
   announcement-like pacing, emphasis and the turn after "alone". Timing
   controls and automatic word checks cannot establish emotional delivery.
   No voice replacement or realism processing in this milestone.
+
+### 5.3 First offline song [Linux CPU preview]
+
+- [x] [Last Train, Empty Sky](song-preview.md) uses a private CLI and MCP
+  job with a fixed synth-pop arrangement, original melody and either
+  a DiffSinger lead or an instrumental synth lead. Raw stereo output,
+  fault tests and deadline are independent of speech. The vocal model
+  has a noncommercial license. No production or distribution sign-off.
+- [ ] Check the full Windows binaries, worker tree, memory, pacing and
+  playback on the target PC. ACE-Step and GPU fit remain unverified.
+- [ ] In Phase 5.5, compare the 5.2 “Then I heard” paragraph and third
+  line. Independent listeners and transcripts missed “I” in separately
+  generated lines. The join preserved the native segment. Flag uncertain
+  words for listening and keep the user's text intact. Distinguish added
+  silence from estimated total quiet. Keep review audio private and out
+  of model inputs. Defer speech realism until after 5.5.
 
 ### Historical proposal | Voices from math only
 

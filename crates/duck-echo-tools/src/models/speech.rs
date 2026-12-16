@@ -3,21 +3,19 @@ mod audio;
 mod scene;
 pub(super) use scene::{Plan, Scene};
 
-use super::{failure, registry, worker, Result};
-use crate::asset::Sha256;
+use super::{failure, preview, worker, Result};
 use crate::ear_net::Cancel;
+use preview::{capacity, crashed, line, Budget};
 use serde_json::{json, Value};
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout};
 use std::sync::atomic::AtomicUsize;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const ID: &str = "kokoro-v1";
 const PYTHON: &str = "DUCK_ECHO_SPEECH_PYTHON";
 const EXCLUSIVE: &str = "DUCK_ECHO_SPEECH_EXCLUSIVE";
-const MIN_MIB: u64 = 4096;
 const FILES: [(&str, usize, &str); 2] = [
     (
         "kokoro-v1.0.onnx",
@@ -57,169 +55,9 @@ pub(super) fn validate(id: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-struct Budget {
-    cancel: Cancel,
-    deadline: Instant,
-}
-
-impl Budget {
-    fn check(&self) -> Result<()> {
-        if self.cancel.is_cancelled() {
-            Err(failure(
-                "cancelled",
-                "job",
-                "Preview cancelled.",
-                "Submit a new preview when ready.",
-            ))
-        } else if Instant::now() >= self.deadline {
-            Err(failure(
-                "timeout",
-                "arguments.timeout_ms",
-                "Preview deadline expired.",
-                "Shorten the text or allow up to 30000 ms.",
-            ))
-        } else {
-            Ok(())
-        }
-    }
-}
-
-fn capacity(mib: Option<u64>) -> Result<u64> {
-    mib.filter(|&m| m >= MIN_MIB).ok_or_else(|| {
-        let mut e = failure(
-            "capacity",
-            "ram_mib",
-            "Available RAM unknown or below 4096 MiB.",
-            "Close other heavy applications and check OS memory reporting and container limits.",
-        );
-        e["available_mib"] = json!(mib);
-        e
-    })
-}
-
 fn runtime_error() -> Value {
     failure("speech_runtime",PYTHON,"CPU speech runtime unavailable.",
         "Set an absolute trusted virtual environment Python path and install the pinned dependencies.")
-}
-
-fn crashed() -> Value {
-    failure(
-        "worker_crash",
-        "worker",
-        "Speech worker exited early or returned invalid data.",
-        "Check the isolated runtime, memory and installed versions.",
-    )
-}
-
-// Child is held until exit even on deadline, pipe failure or thread setup error.
-struct Process {
-    child: Child,
-    #[cfg(windows)]
-    _job: duck_echo_ear::WindowsJob,
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Process {
-    fn start(home: &Path, projects: &[PathBuf]) -> Result<Self> {
-        let python = std::env::var_os(PYTHON)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute() && p.is_file())
-            .ok_or_else(runtime_error)?;
-        let dir = python
-            .parent()
-            .ok_or_else(runtime_error)?
-            .canonicalize()
-            .map_err(|_| runtime_error())?;
-        let executable = python.canonicalize().map_err(|_| runtime_error())?;
-        for root in std::iter::once(home).chain(projects.iter().map(PathBuf::as_path)) {
-            let root = root.canonicalize().map_err(|_| runtime_error())?;
-            if dir.starts_with(&root) || executable.starts_with(&root) {
-                return Err(runtime_error());
-            }
-        }
-        let mut command = Command::new(&python);
-        command
-            .current_dir(dir)
-            .env_clear()
-            .env("OPENBLAS_NUM_THREADS", "1")
-            .env("OMP_NUM_THREADS", "1")
-            .args(["-I", "-B", "-c", include_str!("kokoro.py")])
-            .arg(std::process::id().to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        let job = {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000);
-            if let Some(root) = std::env::var_os("SystemRoot") {
-                command.env("SystemRoot", root);
-            }
-            duck_echo_ear::WindowsJob::new().map_err(|_| runtime_error())?
-        };
-        let child = command.spawn().map_err(|_| runtime_error())?;
-        let process = Self {
-            child,
-            #[cfg(windows)]
-            _job: job,
-        };
-        #[cfg(windows)]
-        process
-            ._job
-            .assign(&process.child)
-            .map_err(|_| runtime_error())?;
-        Ok(process)
-    }
-}
-
-fn line<T: serde::de::DeserializeOwned>(out: &mut impl BufRead) -> Result<T> {
-    let mut buf = Vec::new();
-    out.take(1024)
-        .read_until(b'\n', &mut buf)
-        .map_err(|_| crashed())?;
-    if !buf.ends_with(b"\n") {
-        return Err(crashed());
-    }
-    serde_json::from_slice(&buf).map_err(|_| crashed())
-}
-
-fn damaged(name: &str) -> Value {
-    failure(
-        "integrity",
-        name,
-        "Speech file does not match the pinned size or SHA-256.",
-        "Restore the exact model-files-v1.1 asset from a trusted source.",
-    )
-}
-
-// Hash the very chunks sent down the pipe. Never reopen by name after checking.
-fn transfer(
-    mut file: impl Read,
-    input: &mut impl Write,
-    asset: (&str, usize, &str),
-    budget: &Budget,
-) -> Result<()> {
-    let (name, mut left, digest) = asset;
-    let mut hash = Sha256::new();
-    let mut buf = vec![0u8; 65536];
-    while left > 0 {
-        budget.check()?;
-        let n = left.min(buf.len());
-        file.read_exact(&mut buf[..n]).map_err(|_| damaged(name))?;
-        hash.update(&buf[..n]);
-        input.write_all(&buf[..n]).map_err(|_| crashed())?;
-        left -= n;
-    }
-    if file.read(&mut buf[..1]).ok() != Some(0) || hash.finish() != digest {
-        return Err(damaged(name));
-    }
-    Ok(())
 }
 
 struct Output {
@@ -243,13 +81,7 @@ fn exchange(
     let start = Instant::now();
     let mut verified = 0;
     for asset in FILES {
-        let path = home.join(asset.0);
-        registry::regular(&path, asset.0, false)?;
-        let file = File::open(path).map_err(|_| damaged(asset.0))?;
-        if file.metadata().map_err(|_| damaged(asset.0))?.len() != asset.1 as u64 {
-            return Err(damaged(asset.0));
-        }
-        transfer(file, &mut input, asset, budget)?;
+        preview::send_asset(home, &mut input, asset, budget)?;
         verified += 1;
     }
     budget.check()?;
@@ -285,39 +117,17 @@ pub(super) fn run(
     }
     let _lease = worker::lease(home)?;
     let start = Instant::now();
-    let mut process = Process::start(home, projects)?;
-    let pid = process.child.id();
-    let input = process.child.stdin.take().expect("piped");
-    let output = process.child.stdout.take().expect("piped");
-    // Never supervise deadlines on the thread doing blocking pipe I/O.
-    let result = std::thread::scope(|scope| {
-        let io = std::thread::Builder::new()
-            .spawn_scoped(scope, || {
-                exchange(home, &plan, completed, &budget, input, output)
-            })
-            .map_err(|_| runtime_error())?;
-        loop {
-            if let Err(err) = budget.check() {
-                drop(process);
-                return Err(err);
-            }
-            if io.is_finished() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let received = io.join().map_err(|_| crashed())??;
-        loop {
-            budget.check()?;
-            if let Some(exit) = process.child.try_wait().map_err(|_| crashed())? {
-                return if exit.success() {
-                    Ok(received)
-                } else {
-                    Err(crashed())
-                };
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    let runtime = preview::Runtime {
+        python: PYTHON,
+        adapter: concat!(
+            include_str!("bootstrap.py"),
+            "\n",
+            include_str!("kokoro.py")
+        ),
+        unavailable: runtime_error,
+    };
+    let (pid, result) = preview::supervise(home, projects, &runtime, &budget, |input, output| {
+        exchange(home, &plan, completed, &budget, input, output)
     })?;
     let mut reply = audio::publish(home, &result.samples, &plan.text, &budget)?;
     if plan.scene {
@@ -335,6 +145,8 @@ pub(super) fn run(
 mod tests {
     use super::*;
     use crate::asset::sha256_hex;
+    use preview::transfer;
+    use std::time::Duration;
 
     #[test]
     fn only_the_pinned_id_and_bounded_english_are_accepted() {

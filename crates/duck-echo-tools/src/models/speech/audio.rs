@@ -3,7 +3,6 @@ use super::{failure, Budget, Result};
 use crate::asset::sha256_hex;
 use duck_echo_audio::{encode_wav, AudioBuffer, WavFormat};
 use serde_json::{json, Value};
-use std::io::Write;
 use std::path::Path;
 
 const RATE: usize = 24000;
@@ -49,35 +48,8 @@ pub(super) fn validate(bytes: &[u8], text: &str) -> Result<(Vec<u8>, Value)> {
 }
 
 pub(super) fn publish(home: &Path, bytes: &[u8], text: &str, budget: &Budget) -> Result<Value> {
-    let (wav, mut facts) = validate(bytes, text)?;
-    let io = || {
-        failure(
-            "preview_io",
-            "audio",
-            "Cannot publish the complete preview.",
-            "Check space, permissions and same-directory no-replace support in the model home.",
-        )
-    };
-    budget.check()?;
-    let mut random = [0; 16];
-    getrandom::fill(&mut random).map_err(|_| io())?;
-    let name = format!("preview-{:032x}.wav", u128::from_ne_bytes(random));
-    let mut stage = tempfile::Builder::new()
-        .prefix("speech-")
-        .suffix(".tmp")
-        .tempfile_in(home)
-        .map_err(|_| io())?;
-    stage
-        .write_all(&wav)
-        .and_then(|_| stage.as_file().sync_all())
-        .map_err(|_| io())?;
-    budget.check()?;
-    stage
-        .persist_noclobber(home.join(&name))
-        .map_err(|_| io())?;
-    facts["file"] = name.into();
-    facts["directory"] = "DUCK_ECHO_MODEL_HOME".into();
-    Ok(json!({"preview":facts}))
+    let (wav, facts) = validate(bytes, text)?;
+    super::preview::publish(home, &wav, facts, budget, "speech-")
 }
 
 #[cfg(test)]

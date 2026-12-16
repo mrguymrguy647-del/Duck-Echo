@@ -2139,3 +2139,42 @@ fn models_scene_rejects_ambiguous_and_invalid_directions_before_starting() {
     host.model(json!({"action":"unload"}));
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
 }
+
+#[test]
+fn models_song_keeps_both_modes_separate_and_cannot_evict_a_worker() {
+    let (mut host, root, _) = with_models("song_contract");
+    let active = host.completed(json!({"action":"load","id":"a"}));
+    for input in [
+        include_str!("../../../examples/song-preview/vocal.json"),
+        include_str!("../../../examples/song-preview/instrumental.json"),
+    ] {
+        let song: Value = serde_json::from_str(input).unwrap();
+        let args = json!({"action":"song_preview","id":"night-pop-v1","song":song});
+        for (field, value) in [
+            ("timeout_ms", json!(180001)),
+            ("text", json!("Hello")),
+            ("scene", json!({})),
+            ("fault", json!("stall")),
+        ] {
+            let mut bad = args.clone();
+            bad[field] = value;
+            assert_eq!(host.model(bad)["errors"][0]["code"], "invalid_argument");
+        }
+        let mut conflict = args.clone();
+        conflict["song"]["mode"] = if song["mode"] == "vocal" {
+            "instrumental"
+        } else {
+            "vocal"
+        }
+        .into();
+        assert_eq!(
+            host.model(conflict)["errors"][0]["code"],
+            "invalid_argument"
+        );
+        let busy = host.model(args);
+        assert_eq!(busy["errors"][0]["code"], "busy");
+        assert_eq!(busy["worker_pid"], active["worker_pid"]);
+    }
+    host.model(json!({"action":"unload"}));
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+}

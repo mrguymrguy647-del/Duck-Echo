@@ -1,6 +1,8 @@
 //! Offline model management for host processes, never the audio thread.
 //! See docs/phase5-design.md for the trust boundary and session lifetime.
+mod preview;
 mod registry;
+mod song;
 mod speech;
 mod worker;
 pub use worker::worker_entry;
@@ -58,6 +60,11 @@ enum Request {
     SpeechScene {
         id: String,
         scene: speech::Scene,
+        timeout_ms: Option<u64>,
+    },
+    SongPreview {
+        id: String,
+        song: song::Request,
         timeout_ms: Option<u64>,
     },
     Status {},
@@ -133,6 +140,11 @@ impl Session {
             out["state"] = "pending".into();
             out["job"] = job.number.into();
             out["target"] = job.info.clone();
+            if job.info.get("mode").is_some() {
+                let n = job.completed.load(Ordering::Relaxed);
+                out["stage"] = song::stage(n).into();
+                out["completed_phrases"] = n.saturating_sub(3).min(6).into();
+            }
             if job.info.get("line_count").is_some() {
                 out["completed_lines"] = job.completed.load(Ordering::Relaxed).into();
             }
@@ -241,6 +253,27 @@ impl Session {
             } => {
                 let duration = timeout(timeout_ms.or(Some(30000)))?;
                 self.speak(speech::Plan::scene(&id, scene)?, duration)
+            }
+            Request::SongPreview {
+                id,
+                song,
+                timeout_ms,
+            } => {
+                let plan = song::Plan::new(&id, song, timeout_ms)?;
+                if self.active.is_some() {
+                    return Err(failure(
+                        "busy",
+                        "action",
+                        "A test model is still loaded.",
+                        "Unload it explicitly before a song preview.",
+                    ));
+                }
+                let home = home.clone();
+                let projects = self.project_dirs.clone();
+                self.submit(plan.target(), move |cancel, progress| {
+                    let reply = song::run(&home, &projects, plan, &progress, cancel)?;
+                    Ok((None, reply))
+                })
             }
             Request::Probe {
                 id,
@@ -411,6 +444,23 @@ impl Session {
                 err
             }
         };
+        if job.info.get("mode").is_some() {
+            let failed = reply["ok"] == false;
+            reply["stage"] = if failed {
+                song::stage(job.completed.load(Ordering::Relaxed))
+            } else {
+                "complete"
+            }
+            .into();
+            reply["outcome"] = if !failed {
+                "success"
+            } else if reply["errors"][0]["code"] == "cancelled" {
+                "cancelled"
+            } else {
+                "failed"
+            }
+            .into();
+        }
         reply["job"] = job.number.into();
         if reply.get("released_pid").is_none() {
             reply["released_pid"] = job.info["released_pid"].clone();

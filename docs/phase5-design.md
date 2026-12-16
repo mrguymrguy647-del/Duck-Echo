@@ -181,6 +181,39 @@ publication. After clean exit the combined buffer passes validation again
 and the host publishes one complete file under the lease. Preview data
 never enters project History or the real-time callback.
 
+## 5.3 song preview
+
+The [song preview](song-preview.md) is a sibling of speech. It uses
+the same numbered session, one worker lease, capacity check, streaming
+digest, prefix-limited control messages and no-replace publication.
+There is no new registry provider. Only the host selects an embedded
+adapter and the operator selects a trusted interpreter. The CPU worker
+uses native threads and no subprocesses. Linux checks its parent after
+arming the parent-death signal. Windows assigns a kill-on-close job
+before sending the first byte. The deadline and cancellation checks
+remain independent of blocking pipe reads. The same local storage and
+sudden-death limitations as speech apply.
+
+The vocal path streams 417,721,539 bytes in ten pinned files. The
+worker receives sizes, then opaque bytes, then a single authorized
+plan after the last digest matches. It cannot reopen any asset by path.
+Only that plan permits dictionary processing and model load. The four
+CPU sessions cover a linguistic encoder, variance prediction, acoustic
+generation and vocoding. Internal note and phoneme times are derived
+from the arrangement and dictionary. The instrumental path skips all
+weights and renders the motif with a synth lead. Neither path calls
+the math renderer. There is no output cache. The original worker
+fixture budget still applies only to the fixture.
+
+The worker reports one load event, six ordered phrase completions and
+one exact-size stereo float stream. Rust checks the header against the
+request before allocating PCM, requires EOF and a successful exit,
+checks sample finiteness, clipping, activity and edges, and encodes one
+WAV outside the project. One atomic progress value reports stage and
+phrase count. A failure cannot publish a fragment. The 180-second
+ceiling is specific to song jobs. A Linux CPU pilot needed about 38 s
+for six sung phrases alone. Native runtime memory and CPU time vary.
+
 ## Later audio and decisions still open
 
 Generate into staging outside the project. Let a person or agent audition
