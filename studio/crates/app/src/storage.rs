@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
-const LIMIT: usize = 4;
+pub(crate) const LIMIT: usize = 4;
 type Reply = Box<dyn FnOnce(&mut StudioApp) + Send>;
 type Work = Box<dyn FnOnce() -> Reply + Send>;
 
@@ -167,7 +167,17 @@ impl StudioApp {
         self.request(Intent::Visit(revision.to_owned()));
     }
 
+    fn unsaved_song(&self) -> bool {
+        self.song_view
+            .as_ref()
+            .is_some_and(|view| view.edits.unsaved.is_some())
+    }
+
     pub(crate) fn request(&mut self, action: Intent) {
+        if self.unsaved_song() {
+            self.warn("Review your unsaved timeline changes first.".into());
+            return;
+        }
         if self.storage.intent.is_some() {
             self.warn("Wait for the current action to finish.".into());
             return;
@@ -212,7 +222,9 @@ impl StudioApp {
         self.advance_intent();
         if ctx.input(|i| i.viewport().close_requested())
             && !self.storage.closing
-            && (self.storage_busy() || self.editor.as_ref().is_some_and(|e| e.has_local_edits()))
+            && (self.storage_busy()
+                || self.unsaved_song()
+                || self.editor.as_ref().is_some_and(|e| e.has_local_edits()))
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.request(Intent::Close);

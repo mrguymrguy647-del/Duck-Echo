@@ -6,6 +6,7 @@
 
 use std::time::Instant;
 
+#[cfg(test)]
 use duck_echo_tools::{commands, history::Who, project::Project};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke};
 
@@ -129,72 +130,42 @@ impl StudioApp {
         self.update_song(true, None);
     }
 
-    /// Keep each edit together with its refresh in the ordered storage
-    /// queue. The UI retains its current timeline while that job runs.
     fn update_song(&mut self, force: bool, edit: Option<(Edit, String)>) {
-        let Some(view) = &self.song_view else {
-            return;
-        };
-        // An invalid or missing file leaves its last good lanes visible.
-        // Their note indexes no longer describe the file on disk.
-        if edit.is_some() && (view.problem.is_some() || view.gone) {
-            self.warn("Fix or restore the song before editing the timeline.".into());
-            return;
+        if let Some(action) = edit {
+            self.enqueue_song(action);
+        } else if let Some(view) = &self.song_view {
+            let request = view.request();
+            self.submit(
+                "Reading song",
+                move |root| request.read(root, force),
+                |app, update| {
+                    // A save submitted during this poll has its own refresh.
+                    if !app.song_view.as_ref().is_some_and(|v| v.edits.saving()) {
+                        app.accept_song_update(update);
+                    }
+                },
+            );
         }
-        let request = view.request();
-        let label = if edit.is_some() {
-            "Saving song"
-        } else {
-            "Reading song"
-        };
-        self.submit(
-            label,
-            move |root| {
-                let result = edit.map(|((name, args), said)| {
-                    commands::parse(name, &args, "")
-                        .and_then(|command| {
-                            commands::run_document_edit(
-                                &Project::new(root),
-                                command,
-                                Who::Person,
-                                &request.text,
-                            )
-                        })
-                        .map(|done| (said, done["revision"].as_str().map(str::to_owned)))
-                        .map_err(|e| e.to_string())
-                });
-                // If a competing edit won, reload the new version and show its notification.
-                let notify = result.as_ref().is_some_and(Result::is_err);
-                (result, request.read(root, force && !notify))
-            },
-            |app, (result, update)| {
-                match result {
-                    Some(Ok((message, revision))) => {
-                        app.say(message);
-                        app.bind_pending_undo(revision);
-                    }
-                    Some(Err(why)) => {
-                        app.storage.intent = None;
-                        app.warn(why);
-                    }
-                    None => {}
+    }
+
+    pub(crate) fn accept_song_update(
+        &mut self,
+        update: Result<crate::song_view::SongUpdate, String>,
+    ) {
+        match update {
+            Ok(update) => {
+                if let Some(list) = &update.history {
+                    self.undo_title = list.steps.first().map(|s| s.title.clone());
+                    self.redo_title = list.undone.first().map(|s| s.title.clone());
                 }
-                match update {
-                    Ok(update) => {
-                        if let Some(list) = &update.history {
-                            app.undo_title = list.steps.first().map(|s| s.title.clone());
-                            app.redo_title = list.undone.first().map(|s| s.title.clone());
-                        }
-                        if let (Some(view), Some(root)) = (&mut app.song_view, &app.root)
-                            && view.install(root, update)
-                        {
-                            app.song_heard_again();
-                        }
-                    }
-                    Err(why) => app.block_project(why),
+                if let (Some(view), Some(root)) = (&mut self.song_view, &self.root)
+                    && view.install(root, update)
+                {
+                    self.song_heard_again();
                 }
-            },
-        );
+            }
+            Err(why) => self.block_project(why),
+        }
     }
 
     /// Let the person hear one note of track `t` (`what` is a note name
@@ -319,6 +290,7 @@ impl StudioApp {
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(200));
             }
+            view.edits.show_unsaved(ui);
             if view.gone {
                 ui.label(
                     RichText::new(format!(
@@ -371,7 +343,11 @@ impl StudioApp {
                 .show(ui, |ui| together::history(ui, &view.history));
         }
 
+        let paused = view.edits.unsaved.is_some() || self.storage.finishing();
         egui::CentralPanel::default().show(ui, |ui| {
+            if paused {
+                ui.disable();
+            }
             egui::ScrollArea::both()
                 .auto_shrink(false)
                 .show(ui, |ui| actions = lanes(ui, &mut view, head));
@@ -387,6 +363,7 @@ impl StudioApp {
             .input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
             && !ui.ctx().egui_wants_keyboard_input();
         if delete
+            && !paused
             && let Some((t, index)) = view.selected
             && let Some((song, _)) = &view.loaded
             && let Some(edit) = song_edit::remove_note(&view.rel, song, t, index)
@@ -398,13 +375,7 @@ impl StudioApp {
             match action {
                 Action::Heard => self.song_heard_again(),
                 Action::Hear(t, what) => self.hear_note(t, &what),
-                Action::Run(edit, said) => {
-                    if self.storage.intent.is_some() {
-                        self.warn("Wait for the current action before editing the song.".into());
-                    } else {
-                        self.update_song(true, Some((edit, said)));
-                    }
-                }
+                Action::Run(edit, said) => self.update_song(true, Some((edit, said))),
             }
         }
         if let Some(looping) = play {
@@ -645,9 +616,10 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
                     actions.push(Action::Heard);
                 }
             });
+            let requested = view.edits.volume(t).unwrap_or(lane.volume);
             let mut volume = match view.volume_drag {
                 Some((track, v)) if track == t => v,
-                _ => lane.volume,
+                _ => requested,
             };
             let response = ui
                 .add(
@@ -664,10 +636,10 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
             let done = response.drag_stopped() || (response.changed() && !response.dragged());
             if done {
                 view.volume_drag = None;
-                if (volume - lane.volume).abs() > f32::EPSILON {
+                if (volume - requested).abs() > f32::EPSILON {
                     actions.push(Action::Run(
                         song_edit::set_volume(&file, t, volume),
-                        format!("{} is at volume {:.2} now.", lane.name, volume),
+                        format!("{} volume {:.2}", lane.name, volume),
                     ));
                 }
             }
@@ -1125,5 +1097,103 @@ notes = [{ beat = 0, note = "E5" }]
         assert_eq!(view.history[0].by, Who::Agent);
         assert_eq!(view.history[1].by, Who::Person);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+// Windows review follow-up. This test expresses the desired outcome for
+// two successive volume releases when both are accepted by the timeline.
+#[cfg(test)]
+mod review_rapid_song_edits {
+    use super::*;
+    use crate::{AppMenu, settings::Settings};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn queued_volume_releases_keep_the_latest_value() {
+        for queued in [false, true] {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let dir = std::env::temp_dir().join(format!("echo-vol-{}-{stamp}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let file = "song.toml";
+            fs::write(
+                dir.join(file),
+                r#"version = 0
+tempo = 300
+beats_per_bar = 1
+[[tracks]]
+name = "lead"
+instrument = "piano"
+volume = 1.0
+notes = [{ beat = 0, note = "E5" }]
+"#,
+            )
+            .unwrap();
+            let mut app = StudioApp::new(
+                Settings {
+                    project_folder: Some(dir.clone()),
+                    check_for_updates: false,
+                    ..Settings::default()
+                },
+                AppMenu::none(),
+            );
+            app.drain_storage();
+            app.open_song(file);
+            assert!(app.song_view.is_some());
+            let meta = app.root.as_ref().unwrap().own_dir();
+            fs::create_dir_all(&meta).unwrap();
+            let writer = fs::File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(meta.join("writer"))
+                .unwrap();
+            if queued {
+                writer.lock().unwrap();
+            }
+            for value in [0.50, 0.75] {
+                let edit = song_edit::set_volume(file, 0, value);
+                app.update_song(true, Some((edit, format!("Set volume {value}"))));
+                if !queued {
+                    app.drain_storage();
+                }
+            }
+            drop(writer);
+            app.drain_storage();
+            let note = app.note.clone();
+            let displayed = app
+                .song_view
+                .as_ref()
+                .unwrap()
+                .loaded
+                .as_ref()
+                .unwrap()
+                .0
+                .tracks[0]
+                .volume;
+            let fresh = SongView::open(app.root.as_ref().unwrap(), file).unwrap();
+            let persisted = fresh.loaded.as_ref().unwrap().0.tracks[0].volume;
+            eprintln!(
+                "queued={queued} warning={} history={:?}",
+                app.note_is_problem, fresh.history
+            );
+            eprintln!(
+                "queued={queued}, displayed={displayed}, persisted={persisted}, last_note={note:?}"
+            );
+            assert!(!app.note_is_problem, "{note:?}");
+            assert_eq!(fresh.history.len(), 2);
+            assert_eq!(fresh.history, app.song_view.as_ref().unwrap().history);
+            assert!(fresh.history[0].title.contains("volume to 0.75"));
+            assert!(fresh.history[1].title.contains("volume to 0.5"));
+            drop(fresh);
+            drop(app);
+            fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(persisted, 0.75, "queued={queued} last_note={note:?}");
+            assert_eq!(displayed, persisted);
+        }
     }
 }

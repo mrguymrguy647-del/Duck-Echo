@@ -18,6 +18,7 @@ pub mod opening;
 pub mod send;
 pub mod settings;
 pub mod song_edit;
+mod song_queue;
 pub mod song_screen;
 pub mod song_view;
 pub mod sound_screen;

@@ -408,6 +408,32 @@ pub(crate) struct SongUpdate {
     change: Option<(Arc<str>, Result<Timeline, String>)>,
 }
 
+impl SongUpdate {
+    /// A refresh can include another writer's change even after a successful
+    /// save. Match both the returned revision and the exact committed bytes.
+    /// The command guard checks those bytes again under the next writer lock.
+    pub(crate) fn confirms(&self, project: &Project, revision: Option<&str>) -> bool {
+        if self.gone {
+            return false;
+        }
+        let Some(id) = revision else {
+            return self.change.is_none();
+        };
+        let Some((text, Ok(_))) = &self.change else {
+            return false;
+        };
+        let Ok(_reader) = project.read_lock() else {
+            return false;
+        };
+        let Ok(Some(step)) = project.history().newest() else {
+            return false;
+        };
+        step.revision == id
+            && step.files.len() == 1
+            && step.files[0].after.as_deref() == Some(text.as_ref())
+    }
+}
+
 impl SongRequest {
     /// A periodic check only reads History when the song changed.
     /// A command (including Undo in another file) always refreshes it.
@@ -432,6 +458,7 @@ impl SongRequest {
 
 /// One song open in the timeline.
 pub struct SongView {
+    pub(crate) edits: crate::song_queue::SongEdits,
     /// The file, relative to the project folder.
     pub rel: String,
     /// The text the file held when last read.
@@ -530,6 +557,7 @@ impl SongView {
         let text = text.ok_or_else(|| format!("{rel} cannot be read."))?;
         let history = list.steps;
         let mut view = SongView {
+            edits: Default::default(),
             rel: rel.to_string(),
             text: Arc::from(text),
             loaded: None,
@@ -607,8 +635,12 @@ impl SongView {
         }
     }
 
+    pub(crate) fn showing(&self, text: &Arc<str>) -> bool {
+        Arc::ptr_eq(&self.text, text)
+    }
+
     pub(crate) fn install(&mut self, root: &Root, update: SongUpdate) -> bool {
-        if !Arc::ptr_eq(&self.text, &update.previous) {
+        if !self.showing(&update.previous) {
             return false;
         }
         self.looked_at = Instant::now();

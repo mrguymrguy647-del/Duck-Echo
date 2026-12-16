@@ -103,3 +103,28 @@ tests instead interrupt real child processes at write, sync, commit and
 restore boundaries. Use the same Studio harness and inspect
 `frames_during_lock`, `home_frames_during_lock` and `samples_us`.
 A cloud mixer check does not test the Windows audio driver or hardware.
+
+## Rapid timeline checks
+
+From the repository root in PowerShell, build the MCP server and run
+the full Studio regression, the pointer tests and the command sequences.
+
+```powershell
+cargo build --locked -p duck-echo-mcp
+cargo test --locked --manifest-path studio/Cargo.toml -p studio_app --lib queued_volume_releases_keep_the_latest_value -- --nocapture --test-threads=1
+cargo test --locked --manifest-path studio/Cargo.toml -p studio_app --test rapid_timeline -- --nocapture --test-threads=1
+cargo test --locked --manifest-path studio/Cargo.toml -p studio_app --lib storage::tests::timeline -- --nocapture --test-threads=1
+```
+
+1. Use a disposable song on local NTFS with a lead track at volume 1.00.
+   Let a previous edit finish so the project has a writer file.
+2. Use the PowerShell lock above. While it is held, change the same
+   volume to 0.50 and then 0.75. Both releases should register before
+   the first save finishes. The window should keep drawing.
+3. After the queue clears, verify 0.75 in the lane and after reopening.
+   History should show two new steps and no conflict. Undo once for
+   0.50 and Redo for 0.75. Repeat with playback and with a second track.
+4. Separately, force an outside edit while a change is waiting. Check
+   the new file and History. Copy any unsaved values before dismissing
+   the warning. Verify the track by name before reapplying changes.
+   A conflict must leave a pending Home, close or Undo cancelled.

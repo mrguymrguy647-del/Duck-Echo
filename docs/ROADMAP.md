@@ -1001,6 +1001,18 @@ Done in Phase 2 step 10 (a person and an agent together):
   physical playback. Keep disk exhaustion and machine restart tests on
   a disposable volume.
 
+#### Stabilization stage 1, task 3.1 — rapid timeline edits
+
+* [x] Reproduce two quick volume releases in full Studio and in the
+  pointer-driven egui harness with a delayed project writer.
+* [x] Chain only verified local results. Test independent tracks, notes,
+  failed writes, outside changes, track movement, queue bounds, guarded
+  Undo, Home and window close. Preserve rejected inputs for manual retry.
+* [x] Repeat the alternating Linux MCP measurements. The Studio change
+  leaves the shared storage format and command protocol unchanged.
+* [ ] Repeat the [rapid timeline checks](PERFORMANCE.md#rapid-timeline-checks)
+  on Windows with locked dependencies and physical playback.
+
 Lessons for the next builder (step 10):
 
 * **Step numbers come back after an Undo.** The next new step takes the

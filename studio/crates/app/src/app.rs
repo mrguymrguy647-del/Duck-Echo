@@ -347,6 +347,9 @@ impl StudioApp {
                 if idle && let Some(e) = &mut self.editor {
                     e.rescue_draft(ui);
                 }
+                if let Some(view) = &mut self.song_view {
+                    view.edits.show_unsaved(ui);
+                }
                 ui.button("Retry recovery").clicked()
             });
             if retry.inner {

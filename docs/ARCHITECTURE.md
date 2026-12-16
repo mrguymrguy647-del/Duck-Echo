@@ -776,6 +776,32 @@ its own step. The preview renderer and song checker each retain only
 one running request and the newest waiting input. Home allows up to
 eight outstanding thumbnail requests.
 
+**Rapid timeline edits** (`song_queue.rs`). The song view holds at
+most four accepted commands, including the one being saved. Only the
+first has a storage job. Track controls show the last requested volume
+for that track while the lanes and History keep their committed values.
+Two distinct releases produce two steps. An identical release produces
+no extra step. Appending notes and moving or resizing them preserves
+written note indexes. After an operation that can shift indexes, Studio
+refuses a follow-up immediately until the refreshed layout is available.
+
+An ordered worker alone cannot protect a request that already captured
+stale text. The next command takes its expected text only after the
+preceding reply is installed. The worker checks that the returned
+revision is still newest and its recorded after-text equals the loaded
+song. This costs an extra read of the newest step for a changed song.
+A no-op can continue only from unchanged text. The next write uses the
+same full document guard, including its check on replanning. A poll
+started earlier cannot replace a pending edit's snapshot.
+
+If a save fails or its result cannot be verified, Studio cancels the
+remaining submissions and deferred navigation or Undo. Check the
+unsaved changes panel, copy the requested values, dismiss the panel,
+then verify the current track and reapply manually. The panel also
+appears during blocked recovery. This avoids blindly replaying old
+indexes after a track move or deletion. No pending inputs persist
+through forced process termination.
+
 **Large songs** (`duck-echo-core/src/tree.rs`). TOML source positions
 use a temporary index of line and column every 256 bytes, avoiding a
 scan from byte zero for every key and value. The index observes UTF-8

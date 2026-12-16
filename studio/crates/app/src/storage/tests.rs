@@ -250,3 +250,5 @@ fn undo_during_a_no_op_first_sample_waits_for_the_real_slider_change() {
     assert_eq!(history.steps.len(), 1);
     assert_eq!(history.undone.len(), 1);
 }
+
+mod timeline;

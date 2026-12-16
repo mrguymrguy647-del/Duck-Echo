@@ -123,7 +123,11 @@ impl StudioApp {
                 .as_ref()
                 .is_some_and(|e| e.has_local_edits() || e.gone)
             || self.song_view.as_ref().is_some_and(|v| {
-                v.gone || v.note_drag.is_some() || v.clip_drag.is_some() || v.volume_drag.is_some()
+                v.gone
+                    || v.edits.unsaved.is_some()
+                    || v.note_drag.is_some()
+                    || v.clip_drag.is_some()
+                    || v.volume_drag.is_some()
             })
         {
             self.warn("Finish saving your changes before exporting or sending to a game.".into());
