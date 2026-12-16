@@ -3,9 +3,10 @@ use super::{failure, Result};
 use crate::asset::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use tempfile::TempPath;
 
 pub(super) const HOME: &str = "DUCK_ECHO_MODEL_HOME";
 const MAX_RECORD: u64 = 8192;
@@ -299,54 +300,81 @@ impl Manifest {
     }
 
     pub(super) fn register(&self, home: &Path) -> Result<()> {
-        let fail = || {
+        self.register_with(home, publish)
+    }
+
+    fn register_with(
+        &self,
+        home: &Path,
+        commit: impl FnOnce(TempPath, &Path) -> io::Result<()>,
+    ) -> Result<()> {
+        let bytes = serde_json::to_vec(self)
+            .map_err(|_| invalid("manifest", "Check the manifest fields."))?;
+        if bytes.len() as u64 > MAX_RECORD {
+            return Err(invalid("manifest", "Shorten the manifest."));
+        }
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(|_| {
             failure(
                 "registry_io",
                 "registry",
-                "Cannot publish the local record.",
-                "Check permissions, free space and hard link support.",
+                "Cannot generate a private staging name.",
+                "Check the system random source before retrying.",
             )
-        };
-        let mut random = [0u8; 16];
-        getrandom::fill(&mut random).map_err(|_| fail())?;
+        })?;
         let tmp = home.join(format!("register-{:032x}.tmp", u128::from_ne_bytes(random)));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|_| fail())?;
-        let target = record(home, &self.id);
-        let publish = || -> Result<()> {
-            let bytes = serde_json::to_vec(self).map_err(|_| fail())?;
-            if bytes.len() as u64 > MAX_RECORD {
-                return Err(invalid("manifest", "Shorten the manifest."));
-            }
-            file.write_all(&bytes)
-                .and_then(|_| file.sync_all())
-                .map_err(|_| fail())?;
-            drop(file);
-            match fs::hard_link(&tmp, target) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if &Self::open(home, &self.id, false)? == self {
-                        Ok(())
-                    } else {
-                        Err(failure(
-                            "id_conflict",
-                            "id",
-                            "Another manifest already owns this ID.",
-                            "Use a different ID. Existing records are immutable.",
-                        ))
-                    }
+        let mut file =
+            File::create_new(&tmp).map_err(|e| registry_error("create staging file", e))?;
+        // Adopt only a file we created exclusively. The model home is absolute.
+        let stage =
+            TempPath::try_from_path(tmp).map_err(|e| registry_error("resolve staging file", e))?;
+        file.write_all(&bytes)
+            .map_err(|e| registry_error("write staging file", e))?;
+        file.sync_all()
+            .map_err(|e| registry_error("sync staging file", e))?;
+        drop(file);
+
+        match commit(stage, &record(home, &self.id)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                // Compare the actual winner, including older records whose
+                // JSON formatting differs. Never replace it, even on retry.
+                if &Self::open(home, &self.id, false)? == self {
+                    Ok(())
+                } else {
+                    Err(failure(
+                        "id_conflict",
+                        "id",
+                        "Another manifest already owns this ID.",
+                        "Use a different ID. Existing records are immutable.",
+                    ))
                 }
-                Err(_) => Err(fail()),
             }
-        };
-        let result = publish();
-        let _ = fs::remove_file(tmp);
-        result
+            Err(e) => Err(registry_error("publish record", e)),
+        }
     }
 }
+
+// Same directory, no replacement. On Windows tempfile uses MoveFileExW
+// without REPLACE_EXISTING or COPY_ALLOWED. On Linux it prefers
+// renameat2(RENAME_NOREPLACE). Never fall back to std::fs::rename.
+fn publish(stage: TempPath, target: &Path) -> io::Result<()> {
+    stage.persist_noclobber(target).map_err(|e| e.error)
+}
+
+fn registry_error(operation: &str, error: io::Error) -> Value {
+    // An I/O error's display text can include a private path or localized
+    // message. Keep the portable kind and the native number instead.
+    let mut result = failure("registry_io","registry",
+        &format!("Cannot {operation} ({:?}).",error.kind()),
+        "Check space and permissions. Set DUCK_ECHO_MODEL_HOME to a private writable local folder supporting same-directory moves without replacement and file locks.");
+    result["errors"][0]["operation"] = operation.into();
+    result["errors"][0]["os_error"] = json!(error.raw_os_error());
+    result
+}
+
+#[cfg(test)]
+mod tests;
 
 pub(super) fn list(home: &Path) -> Result<Value> {
     let fail = || {

@@ -7,6 +7,8 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+# Atomic publication without replacing another writer's record (including Windows).
+tempfile = "3.27"
 duck-echo-core = { workspace = true }
 duck-echo-audio = { workspace = true, features = ["wav", "ogg"] }
 duck-echo-synth = { workspace = true }

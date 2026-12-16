@@ -20,15 +20,15 @@ a digest, never a voice. No account, network, installer, Python or GPU.
   The CLI treats its working directory as the project for this check.
   Keep the directory separate from Duck Forge and Duck Ear too. Never
   point it at an untrusted or shared writable tree. Use a local filesystem
-  supporting locks and hard links. Do not move files or substitute links
-  while in use. Like the project Root checks, this assumes no hostile
-  concurrent filesystem changes by another local process.
+  supporting locks and atomic publication (see below). Do not move files
+  or substitute links while in use. Like the project Root checks, this
+  assumes no hostile concurrent changes by another local process.
 * A person stages a package as `model-ID/manifest.json` and sibling data
   files in that home. Both interfaces accept only IDs, never arbitrary
   paths, commands or URLs. Registration verifies the whole staged package
   and pins a separate manifest snapshot as `registered-ID.json`. Publish
-  a synced temporary file with an exclusive hard link. A crash can leave
-  an ignored temporary file, never a half-written record. Re-registering
+  a synced file in the same directory without replacing an existing name.
+  A crash can leave an ignored staging file. Re-registering
   identical metadata is safe. A different version needs a distinct ID or
   a fresh home in 5.0. No automatic upgrades, deletion or project writes.
   An interrupted publication may need re-registration after power loss.
@@ -37,6 +37,38 @@ a digest, never a voice. No account, network, installer, Python or GPU.
   project configuration. Files are data only. Hashes detect change since
   registration. They cannot certify origin, license or quality. Approval
   of providers and distribution rights must be separate decisions.
+
+## Registration storage requirements (5.0.1)
+
+Use a private local directory with exclusive file creation, writes, sync,
+same-directory moves without replacement, deletion and file locking.
+On Windows, try a local NTFS directory outside the project and any synced
+folders. Hard links are no longer required there. The restricted Windows
+review found an access denial on hard links. A policy can also deny moves
+or file attribute changes. Windows verification on the target PC is pending.
+
+The shared Rust code exclusively creates a random staging file, writes
+the verified snapshot, syncs and closes it. It uses
+`tempfile::TempPath::persist_noclobber`. In the locked version (3.27.0)
+Windows normalizes staging attributes and uses
+[MoveFileExW](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-movefileexw)
+with flags zero. This permits neither replacement nor cross-volume copy.
+Linux uses [renameat2](https://man7.org/linux/man-pages/man2/rename.2.html)
+with RENAME_NOREPLACE. On ENOSYS or EINVAL the library can use exclusive
+hard-link creation and unlink instead. The destination appears complete
+in either case. Readers never use staging names. Both paths require local
+filesystem support for the corresponding atomic directory operation.
+
+A collision checks the existing record through the usual bounded reader.
+The same manifest succeeds without a rewrite, different metadata returns
+`id_conflict`, and unreadable or malformed records stay untouched. On an
+I/O failure, look at `errors[0].operation` and `os_error` (native number
+when available) for `registry_io`. Check free space and permissions, or
+choose a compatible DUCK_ECHO_MODEL_HOME and restart the host. Stage
+the original packages and register again. Never hand-create a record.
+Cleanup targets only the owned temporary file, on a best-effort basis.
+A crash or denied deletion may leave one behind. Do not sweep other
+writers' files. There is no guarantee of directory durability on power loss.
 
 ## Lifetime and resources
 

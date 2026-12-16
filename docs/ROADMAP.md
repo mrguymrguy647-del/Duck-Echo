@@ -1673,6 +1673,14 @@ A process lock covers cooperating workers in one configured model home.
 No change to Studio, Ear, the deterministic renderer or project format.
 Run `python scripts/offline-model-demo.py --help` for the offline check.
 
+### 5.0.1 Fresh model registration [implemented, native Windows check pending]
+
+Registration publishes a synced same-directory file without replacement.
+Windows no longer needs hard links. CLI and MCP share operation-specific
+diagnostics. Test fresh registration on the intended Windows volume with
+the full binaries before approving the next experiment. See
+[storage requirements](phase5-design.md#registration-storage-requirements-501).
+
 Before 5.1, verify licenses, data rights, safety against imitation,
 network isolation, dependency packaging, peak device and host memory,
 cleanup and actual listening quality. No backend is approved. Preserve

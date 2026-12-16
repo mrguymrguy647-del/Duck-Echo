@@ -429,7 +429,7 @@ reference; `docs/phase1-design.md` explains the choices. In short:
 `duck-echo-tools/src/models`. The trusted CLI or MCP binary runs its
 own test worker with a separate registry. The shared session never
 calls a project writer, renderer, Studio or Ear. Future provider audio
-must first become an explicit, hash-pinned asset. No new dependency.
+must first become an explicit, hash-pinned asset.
 
 The earlier synthetic voice proposal below remains deferred.
 
@@ -1295,6 +1295,7 @@ output is one line per issue in the same order.
 | miniz_oxide 0.8 | tools | Unpacks zip files, for the Duck Ear's installer: uv comes from PyPI as a wheel (a zip file) and llama.cpp's Windows builds are zip files. Windows has a `tar` that unzips, but Linux has no `unzip` by default, so the small zip reader in `ear_net.rs` does it on both. Pure Rust with no dependencies of its own (default features off); the Studio already had it through its picture libraries. |
 | toml_edit 0.25 | tools | Changes values inside a TOML file's text, so a person's comments and layout survive every command and the `edit` tool. It shares its parser and writer crates (`toml_parser`, `toml_writer`, `toml_datetime`) with `toml`, so it adds one crate. |
 | winresource 0.1 | studio (build only) | Puts the icon and the version into `DuckEchoStudio.exe`, as both siblings do. |
+| tempfile 3.27 | tools | Publishes a synced registry record without replacement. Wraps MoveFileExW on Windows and prefers renameat2 on Linux. This avoids requiring Windows hard links or adding unsafe code. Already in the Studio lockfile. See [registration storage requirements](phase5-design.md#registration-storage-requirements-501). |
 | windows-sys 0.61 | ear (Windows only) | Four Windows calls that make a job object, so stopping the Ear also stops every program it started (`llama-server`, holding the graphics card's memory), even after a crash. It was already in `Cargo.lock` through other crates. These calls need `unsafe` code, the only `unsafe` code in Duck Echo: `duck-echo-ear` denies `unsafe` (the workspace forbids it), and its one module `windows_job.rs` allows it, with a comment on why each call is safe. On Linux the same is done with the system's `kill` program and a process group, with no `unsafe` code. |
 | assert_no_alloc | live (tests only) | Replaces the test program's allocator and counts every allocation and free inside a marked section, so a test fails if the audio block touches the allocator. Its default features switch the check off in release builds; here they are off and the counting ones are on, so it always runs. |
 
