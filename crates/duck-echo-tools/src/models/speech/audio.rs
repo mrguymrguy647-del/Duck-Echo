@@ -16,7 +16,7 @@ fn invalid() -> Value {
     )
 }
 
-fn validate(bytes: &[u8], text: &str) -> Result<(Vec<u8>, Value)> {
+pub(super) fn validate(bytes: &[u8], text: &str) -> Result<(Vec<u8>, Value)> {
     let frames = bytes.len() / 4;
     let min_ms = 200.max(text.split_whitespace().count() * 90);
     if !bytes.len().is_multiple_of(4) || !(min_ms * 24..=RATE * 30).contains(&frames) {

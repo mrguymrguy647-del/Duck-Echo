@@ -1,5 +1,7 @@
 //! One preview per supervised child. The fixture registry stays independent.
 mod audio;
+mod scene;
+pub(super) use scene::{Plan, Scene};
 
 use super::{failure, registry, worker, Result};
 use crate::asset::Sha256;
@@ -9,6 +11,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::AtomicUsize;
 use std::time::{Duration, Instant};
 
 const ID: &str = "kokoro-v1";
@@ -222,11 +225,13 @@ fn transfer(
 struct Output {
     report: Value,
     samples: Vec<u8>,
+    segments: Vec<Value>,
 }
 
 fn exchange(
     home: &Path,
-    recipe: &Value,
+    plan: &Plan,
+    completed: &AtomicUsize,
     budget: &Budget,
     mut input: ChildStdin,
     output: ChildStdout,
@@ -236,6 +241,7 @@ fn exchange(
     let free = capacity(line(&mut out)?)?;
     writeln!(input, "{}", json!(FILES.map(|f| f.1))).map_err(|_| crashed())?;
     let start = Instant::now();
+    let mut verified = 0;
     for asset in FILES {
         let path = home.join(asset.0);
         registry::regular(&path, asset.0, false)?;
@@ -244,59 +250,30 @@ fn exchange(
             return Err(damaged(asset.0));
         }
         transfer(file, &mut input, asset, budget)?;
+        verified += 1;
     }
     budget.check()?;
     let verify_ms = start.elapsed().as_secs_f64() * 1000.0;
     // Only this final message authorizes parsing the two immutable byte strings.
-    writeln!(input, "{recipe}").map_err(|_| crashed())?;
+    let instructions = if plan.scene {
+        plan.settings.clone()
+    } else {
+        json!({"lines":[plan.settings]})
+    };
+    writeln!(input, "{instructions}").map_err(|_| crashed())?;
     drop(input);
-    let mut report: Value = line(&mut out)?;
-    if let Some(error) = report.get("error") {
-        return Err(match error.as_str() {
-            Some("runtime") => runtime_error(),
-            Some("pronunciation") => failure(
-                "pronunciation",
-                "arguments.text",
-                "Unsupported pronunciation or more than 240 tokens.",
-                "Try shorter, plain English words.",
-            ),
-            Some(stage @ ("load" | "inference" | "style")) => failure(
-                "inference",
-                stage,
-                "Kokoro could not complete the preview.",
-                "Check CPU runtime and memory or shorten the text.",
-            ),
-            _ => crashed(),
-        });
-    }
-    let frames = report["frames"]
-        .as_u64()
-        .filter(|n| (1..=720000).contains(n))
-        .ok_or_else(crashed)?;
-    // The pinned export uses 40 duration ticks per second at 24 kHz.
-    if report["duration_ticks"]
-        .as_u64()
-        .and_then(|ticks| ticks.checked_mul(600))
-        != Some(frames)
-    {
-        return Err(crashed());
-    }
-    let mut samples = Vec::new();
-    out.take(frames * 4 + 1)
-        .read_to_end(&mut samples)
-        .map_err(|_| crashed())?;
-    if samples.len() as u64 != frames * 4 {
-        return Err(crashed());
-    }
-    report["available_mib"] = free.into();
-    report["verify_transfer_ms"] = verify_ms.into();
-    Ok(Output { report, samples })
+    let mut result = plan.receive(&mut out, budget, completed)?;
+    result.report["available_mib"] = free.into();
+    result.report["verify_transfer_ms"] = verify_ms.into();
+    result.report["verified_files"] = verified.into();
+    Ok(result)
 }
 
 pub(super) fn run(
     home: &Path,
     projects: &[PathBuf],
-    text: &str,
+    plan: Plan,
+    completed: &AtomicUsize,
     cancel: Cancel,
     deadline: Instant,
 ) -> Result<Value> {
@@ -307,7 +284,7 @@ pub(super) fn run(
             "Stop Duck Ear and other heavy workloads, use one model home and set DUCK_ECHO_SPEECH_EXCLUSIVE=1."));
     }
     let _lease = worker::lease(home)?;
-    let recipe = json!({"text":text,"speed":0.96,"blend":{"af_heart":0.52,"af_bella":0.31,"af_sarah":0.17},"seed":null});
+    let start = Instant::now();
     let mut process = Process::start(home, projects)?;
     let pid = process.child.id();
     let input = process.child.stdin.take().expect("piped");
@@ -315,7 +292,9 @@ pub(super) fn run(
     // Never supervise deadlines on the thread doing blocking pipe I/O.
     let result = std::thread::scope(|scope| {
         let io = std::thread::Builder::new()
-            .spawn_scoped(scope, || exchange(home, &recipe, &budget, input, output))
+            .spawn_scoped(scope, || {
+                exchange(home, &plan, completed, &budget, input, output)
+            })
             .map_err(|_| runtime_error())?;
         loop {
             if let Err(err) = budget.check() {
@@ -340,9 +319,13 @@ pub(super) fn run(
             std::thread::sleep(Duration::from_millis(5));
         }
     })?;
-    let mut reply = audio::publish(home, &result.samples, text, &budget)?;
+    let mut reply = audio::publish(home, &result.samples, &plan.text, &budget)?;
+    if plan.scene {
+        reply["lines"] = result.segments.into();
+        reply["completion_ms"] = (start.elapsed().as_secs_f64() * 1000.).into();
+    }
     reply["model"] = identity();
-    reply["settings"] = recipe;
+    reply["settings"] = plan.settings;
     reply["worker"] = result.report;
     reply["released_pid"] = pid.into();
     Ok(reply)

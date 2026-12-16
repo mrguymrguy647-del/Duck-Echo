@@ -25,7 +25,7 @@ cargo run -p duck-echo-cli -- schema > schema/recipe.schema.json
 | 2 | Duck Echo Studio: an app for people, with no terminal | done |
 | 3 | Link with Duck Forge, the game engine | done (Duck Forge's part on its branch `claude/phase3-studio-sounds`) |
 | 4 | Duck Ear: listening models | |
-| 5 | Synthetic voices and optional offline speech and singing | 5.1 isolated CPU speech preview, Windows and listening pending |
+| 5 | Synthetic voices and optional offline speech and singing | 5.2 directed CPU speech scenes, full Windows verification pending |
 | Later | Sample layers, video editor link | |
 
 Where the unfinished Phase 0 tasks went:
@@ -1693,11 +1693,25 @@ a dry WAV outside the project. Every request verifies pinned model data,
 runs an isolated CPU job and releases the worker. No changes to rendering
 or playback. No production provider approval.
 
-Next review the recorded passage and everyday sentence with a human.
+The owner compared the original Last Train delivery to Google Translate.
+Preserve the private 5.1 take for listening only.
 Verify the full locked Windows build, fresh registration, offline coverage,
 worker cleanup, available memory and pacing on the target PC. Review data,
 output and dependency rights before distribution. Keep project import,
 GPU work and larger engines separate.
+
+### 5.2 Directed speech scenes [Linux CPU preview]
+
+- [x] One bounded [scene](speech-preview.md#direct-a-scene) through CLI
+  and MCP with line rates, inserted pauses and two fixed style blends.
+  Verify and load once per job, preserve every native segment and publish
+  only a complete dry WAV. Compare the neutral and directed examples.
+- [ ] Repeat both paths, interruption and release with full binaries on
+  the target Windows PC. Keep the examples and private 5.1 baseline apart.
+- [ ] **After Phase 5.5**, revisit naturalness with the owner. Listen for
+  announcement-like pacing, emphasis and the turn after "alone". Timing
+  controls and automatic word checks cannot establish emotional delivery.
+  No voice replacement or realism processing in this milestone.
 
 ### Historical proposal | Voices from math only
 

@@ -39,7 +39,7 @@ def available_mib():
     return max(0, free >> 20)
 
 
-def phonemes(text):
+def pronunciation_engine():
     # eSpeak NG supplies pronunciation only. Preserve the punctuation for Kokoro.
     import espeakng_loader as loader
     lib = c.CDLL(loader.get_library_path())
@@ -49,6 +49,10 @@ def phonemes(text):
         raise RuntimeError()
     ipa = lib.espeak_TextToPhonemes
     ipa.restype = c.c_char_p
+    return ipa
+
+
+def phonemes(ipa, text):
     parts = []
     for clause in re.split(r"([.,!?])", text):
         if not clause.strip():
@@ -95,7 +99,9 @@ def run():
     # Treat everything as opaque bytes until Rust authorizes the exact stream.
     sizes = json.loads(sys.stdin.buffer.readline(128))
     graph, styles = map(receive, sizes)
-    recipe = json.loads(sys.stdin.buffer.readline(1024))
+    lines = json.loads(sys.stdin.buffer.readline(4096))["lines"]
+    index = 0
+    loads = 0
     stage = "runtime"
     try:
         from importlib.metadata import version
@@ -105,44 +111,55 @@ def run():
         if ort.__version__ != "1.23.2" or np.__version__ != "2.2.6" or version("espeakng-loader") != "0.2.4":
             raise RuntimeError()
         stage = "pronunciation"
-        phones = phonemes(recipe["text"])
+        ipa = pronunciation_engine()
+        phones = []
+        for index, direction in enumerate(lines):
+            phones.append(phonemes(ipa, direction["text"]))
+            if not phones[-1] or sum(map(len, phones)) > 240:
+                raise ValueError()
+        index = 0
         stage = "load"
         start = time.monotonic()
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2
         options.inter_op_num_threads = 1
         model = ort.InferenceSession(graph, options, providers=["CPUExecutionProvider"])
+        loads += 1
         model.disable_fallback()
         del graph
         if model.get_providers() != ["CPUExecutionProvider"]:
             raise RuntimeError()
         vocab = json.loads(model.get_modelmeta().custom_metadata_map["kokoro_config"])["vocab"]
-        stage = "pronunciation"
-        ids = [vocab[p] for p in phones]
-        if not 1 <= len(ids) <= 240:
-            raise ValueError()
         stage = "style"
         with np.load(io.BytesIO(styles), allow_pickle=False) as table:
-            style = sum(table[key][len(ids) - 1] * weight
-                        for key, weight in recipe["blend"].items())
+            # Read only the pinned presets' arrays, once per worker.
+            vectors = {key: table[key] for key in sorted({k for d in lines for k in d["blend"]})}
+        del styles
         load_ms = (time.monotonic() - start) * 1000
-        stage = "inference"
-        start = time.monotonic()
-        audio, durations = model.run(None, {
-            "input_ids": np.array([[0, *ids, 0]], dtype=np.int64),
-            "style": style.astype(np.float32),
-            "speed": np.array([recipe["speed"]], dtype=np.float32),
-        })
-        infer_ms = (time.monotonic() - start) * 1000
-        if (audio.ndim != 1 or len(audio) > 720000 or len(durations) != len(ids) + 2
-                or np.any(durations < 1)):
-            raise ValueError()
-        print(json.dumps(dict(frames=len(audio), tokens=len(ids), load_ms=load_ms,
-                              inference_ms=infer_ms, duration_ticks=int(durations.sum()))),
-              flush=True)
-        sys.stdout.buffer.write(audio.astype("<f4", copy=False).tobytes())
+        for index, direction in enumerate(lines):
+            stage = "pronunciation"
+            ids = [vocab[p] for p in phones[index]]
+            stage = "style"
+            style = sum(vectors[key][len(ids) - 1] * weight
+                        for key, weight in direction["blend"].items())
+            stage = "inference"
+            start = time.monotonic()
+            audio, durations = model.run(None, {
+                "input_ids": np.array([[0, *ids, 0]], dtype=np.int64),
+                "style": style.astype(np.float32),
+                "speed": np.array([direction["speed"]], dtype=np.float32),
+            })
+            infer_ms = (time.monotonic() - start) * 1000
+            if (audio.ndim != 1 or len(audio) > 720000 or len(durations) != len(ids) + 2
+                    or np.any(durations < 1)):
+                raise ValueError()
+            print(json.dumps(dict(index=index, frames=len(audio), tokens=len(ids),
+                                  load_count=loads, load_ms=load_ms, inference_ms=infer_ms,
+                                  duration_ticks=int(durations.sum()))), flush=True)
+            sys.stdout.buffer.write(audio.astype("<f4", copy=False).tobytes())
+            sys.stdout.buffer.flush()
     except Exception:
-        print(json.dumps({"error": stage}), flush=True)
+        print(json.dumps({"error": stage, "index": index}), flush=True)
         sys.exit(2)
 
 

@@ -201,3 +201,36 @@ fn speech_uses_the_same_contract_and_requires_opt_in() {
     assert_eq!(value["target"]["model"]["id"], "kokoro-v1");
     assert_eq!(fs::read_dir(&d.project).unwrap().count(), 0);
 }
+
+#[test]
+fn scene_json_is_bounded_and_requires_explicit_speech_access() {
+    let d = Demo::new("scene-cli");
+    for arg in [
+        r#"{"lines":[{"text":"Hi","speed":NaN}]}"#,
+        r#"{"lines":[{"text":"Hi","speed":1e999}]}"#,
+        r#"{"lines":[{"text":"Hi","reference_audio":"file"}]}"#,
+        r#"{"lines":[{"text":"Hi","pause_after_ms":1}]}"#,
+        r#"{"text":"Hi","lines":[{"text":"Bye"}]}"#,
+        r#"{"lines":[]}"#,
+    ] {
+        d.error(&["speech-scene", "kokoro-v1", arg], "invalid_argument");
+    }
+    let scene = include_str!("../../../examples/speech/directed.json");
+    d.error(
+        &["speech-scene", "kokoro-v1", scene, "--timeout-ms", "30001"],
+        "invalid_argument",
+    );
+    d.error(&["speech-scene", "other", scene], "unsupported_model");
+    let out = Command::new(env!("CARGO_BIN_EXE_duck-echo"))
+        .args(["model", "speech-scene", "kokoro-v1", scene])
+        .env_remove("DUCK_ECHO_SPEECH_EXCLUSIVE")
+        .env("DUCK_ECHO_MODEL_HOME", &d.home)
+        .current_dir(&d.project)
+        .output()
+        .unwrap();
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(value["errors"][0]["code"], "exclusive_required");
+    assert_eq!(value["target"]["line_count"], 3);
+    assert_eq!(fs::read_dir(&d.project).unwrap().count(), 0);
+}

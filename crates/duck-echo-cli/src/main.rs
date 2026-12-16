@@ -1495,6 +1495,13 @@ enum ModelAction {
         #[arg(long, default_value_t = 30000)]
         timeout_ms: u64,
     },
+    /// Generate one WAV from a JSON object containing ordered lines and optional style.
+    SpeechScene {
+        id: String,
+        scene: String,
+        #[arg(long, default_value_t = 30000)]
+        timeout_ms: u64,
+    },
     /// Show this process only. A fresh CLI starts unloaded.
     Status,
     /// Release this process only. Cannot unload another host.
@@ -1520,6 +1527,23 @@ fn model(action: ModelAction) -> ExitCode {
             json!({"action":"speech_preview","id":id,"text":text,"timeout_ms":timeout_ms}),
             None,
         ),
+        SpeechScene {
+            id,
+            scene,
+            timeout_ms,
+        } => {
+            let Ok(scene) = serde_json::from_str::<serde_json::Value>(&scene) else {
+                let error = json!({"ok":false,"pending":false,"state":"unloaded","scope":"one_shot",
+                    "errors":[{"code":"invalid_argument","path":"arguments.scene",
+                      "message":"Invalid scene JSON.","suggestion":"Use an object with lines and only finite JSON numbers."}],"warnings":[]});
+                println!("{error}");
+                return ExitCode::from(2);
+            };
+            (
+                json!({"action":"speech_scene","id":id,"scene":scene,"timeout_ms":timeout_ms}),
+                None,
+            )
+        }
         Status => (json!({"action":"status"}), None),
         Unload => (json!({"action":"unload"}), None),
     };

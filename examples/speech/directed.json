@@ -1,0 +1,8 @@
+{
+  "style": "original",
+  "lines": [
+    {"text": "At seven forty-five, the last train left the station."},
+    {"text": "I thought we were alone.", "speed": 0.72, "pause_after_ms": 650},
+    {"text": "Then I heard someone laughing on the empty platform."}
+  ]
+}

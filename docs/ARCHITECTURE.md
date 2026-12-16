@@ -443,6 +443,12 @@ array operations (NumPy), local model execution (ONNX Runtime CPU)
 and English phonemes (eSpeak NG via espeakng-loader). A separate virtual
 environment keeps these dependencies out of the normal application.
 
+[Phase 5.2](phase5-design.md#52-scene-protocol) shares that supervisor
+between single text and ordered scenes. Rust owns style presets, range
+checks, progress, per-line validation, explicit silence and final assembly.
+One verification pass and one CPU session serve the entire scene. The
+[examples](speech-preview.md#direct-a-scene) cover CLI and MCP.
+
 The earlier synthetic voice proposal below remains deferred.
 
 Formant synthesis would add a `formant` source and an optional

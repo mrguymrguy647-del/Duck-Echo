@@ -10,6 +10,10 @@ use registry::Manifest;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use worker::Worker;
@@ -51,6 +55,11 @@ enum Request {
         text: String,
         timeout_ms: Option<u64>,
     },
+    SpeechScene {
+        id: String,
+        scene: speech::Scene,
+        timeout_ms: Option<u64>,
+    },
     Status {},
     Cancel {
         job: u64,
@@ -69,6 +78,7 @@ struct Job {
     number: u64,
     info: Value,
     cancel: Cancel,
+    completed: Arc<AtomicUsize>,
     handle: JoinHandle<Result<(Option<Worker>, Value)>>,
 }
 
@@ -123,6 +133,9 @@ impl Session {
             out["state"] = "pending".into();
             out["job"] = job.number.into();
             out["target"] = job.info.clone();
+            if job.info.get("line_count").is_some() {
+                out["completed_lines"] = job.completed.load(Ordering::Relaxed).into();
+            }
         } else if let Some(w) = &self.active {
             out["state"] = "loaded".into();
             out["worker_pid"] = w.pid().into();
@@ -219,22 +232,15 @@ impl Session {
                 timeout_ms,
             } => {
                 let duration = timeout(timeout_ms.or(Some(30000)))?;
-                speech::validate(&id, &text)?;
-                if self.active.is_some() {
-                    return Err(failure(
-                        "busy",
-                        "action",
-                        "A test model is still loaded.",
-                        "Unload it explicitly before a speech preview.",
-                    ));
-                }
-                let home = home.clone();
-                let deadline = Instant::now() + duration;
-                let projects = self.project_dirs.clone();
-                self.submit(json!({"model":speech::identity()}), move |flag| {
-                    let preview = speech::run(&home, &projects, &text, flag, deadline)?;
-                    Ok((None, preview))
-                })
+                self.speak(speech::Plan::single(&id, text)?, duration)
+            }
+            Request::SpeechScene {
+                id,
+                scene,
+                timeout_ms,
+            } => {
+                let duration = timeout(timeout_ms.or(Some(30000)))?;
+                self.speak(speech::Plan::scene(&id, scene)?, duration)
             }
             Request::Probe {
                 id,
@@ -298,6 +304,28 @@ impl Session {
         }
     }
 
+    fn speak(&mut self, plan: speech::Plan, duration: Duration) -> Result<Value> {
+        if self.active.is_some() {
+            return Err(failure(
+                "busy",
+                "action",
+                "A test model is still loaded.",
+                "Unload it explicitly before a speech preview.",
+            ));
+        }
+        let home = self.home.as_ref().map_err(Clone::clone)?.clone();
+        let deadline = Instant::now() + duration;
+        let projects = self.project_dirs.clone();
+        let mut info = json!({"model":speech::identity()});
+        if let Some(n) = plan.scene_len() {
+            info["line_count"] = n.into();
+        }
+        self.submit(info, move |flag, progress| {
+            let preview = speech::run(&home, &projects, plan, &progress, flag, deadline)?;
+            Ok((None, preview))
+        })
+    }
+
     fn release(&mut self) -> Result<Option<u32>> {
         let Some(mut worker) = self.active.take() else {
             return Ok(None);
@@ -314,7 +342,7 @@ impl Session {
         released: Option<u32>,
     ) -> Result<Value> {
         let info = json!({"model":worker.model,"worker_pid":worker.pid(),"released_pid":released});
-        self.submit(info, move |flag| {
+        self.submit(info, move |flag, _| {
             let (worker, reply) = worker.wait(probe, flag, deadline)?;
             Ok((Some(worker), reply))
         })
@@ -323,12 +351,14 @@ impl Session {
     fn submit(
         &mut self,
         info: Value,
-        task: impl FnOnce(Cancel) -> Result<(Option<Worker>, Value)> + Send + 'static,
+        task: impl FnOnce(Cancel, Arc<AtomicUsize>) -> Result<(Option<Worker>, Value)> + Send + 'static,
     ) -> Result<Value> {
         let cancel = Cancel::new();
         let flag = cancel.clone();
+        let completed = Arc::new(AtomicUsize::new(0));
+        let progress = completed.clone();
         let handle = std::thread::Builder::new()
-            .spawn(move || task(flag))
+            .spawn(move || task(flag, progress))
             .map_err(|_| {
                 failure(
                     "worker_unavailable",
@@ -342,6 +372,7 @@ impl Session {
             number: self.sequence,
             info,
             cancel,
+            completed,
             handle,
         });
         Ok(json!({}))

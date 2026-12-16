@@ -2103,3 +2103,39 @@ fn models_speech_does_not_displace_a_loaded_worker_or_accept_external_options() 
     );
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
 }
+
+#[test]
+fn models_scene_rejects_ambiguous_and_invalid_directions_before_starting() {
+    let (mut host, root, _) = with_models("model_scene");
+    let scene: Value =
+        serde_json::from_str(include_str!("../../../examples/speech/neutral.json")).unwrap();
+    let request = json!({"action":"speech_scene","id":"kokoro-v1","scene":scene});
+    for mut bad in [
+        json!({"text":"Hi."}),
+        json!({"timeout_ms":0}),
+        json!({"timeout_ms":30001}),
+        json!({"scene":{"lines":[{"text":"Hi.","speed":0}]}}),
+        json!({"scene":{"lines":[{"text":"Hi.","emotion":"fear"}]}}),
+        json!({"scene":{"lines":[{"text":"Hi.","pause_after_ms":-1}]}}),
+        json!({"scene":{"lines":[{"text":"Hi.","style":"not-a-preset"}]}}),
+        json!({"action":"speech_preview","text":"Hi."}),
+    ] {
+        let mut args = request.clone();
+        args.as_object_mut()
+            .unwrap()
+            .append(bad.as_object_mut().unwrap());
+        let err = host.model(args);
+        assert_eq!(err["errors"][0]["code"], "invalid_argument", "{err}");
+        assert_eq!(err["pending"], false);
+    }
+    let mut empty = request.clone();
+    empty["scene"]["lines"][1]["text"] = " ".into();
+    let err = host.model(empty);
+    assert_eq!(err["errors"][0]["path"], "arguments.scene.lines[1].text");
+    let loaded = host.completed(json!({"action":"load","id":"a"}));
+    let busy = host.model(request);
+    assert_eq!(busy["errors"][0]["code"], "busy");
+    assert_eq!(busy["worker_pid"], loaded["worker_pid"]);
+    host.model(json!({"action":"unload"}));
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+}

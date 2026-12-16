@@ -125,8 +125,8 @@ The restrictions on package code, project access, model homes and session
 jobs still apply. The fixture schema, 64 KiB payload cap and simulated
 budget are unchanged. A separate built-in ID for [speech](speech-preview.md)
 selects two exact data pins outside the fixture registry. A trusted
-operator provisions a private runtime and opts in before launch. Only
-English text, that ID and a deadline can come from the tool. Package
+operator provisions a private runtime and opts in before launch. For single text,
+only English text, that ID and a deadline can come from the tool. Package
 data never selects a binary, Python source, custom operator or path.
 Standard input carries the text. The working directory is the trusted
 runtime directory, isolated mode excludes project imports, and the child
@@ -151,7 +151,7 @@ Available RAM is the lower of MemAvailable and visible cgroup v2 headroom
 on Linux, or available physical and page-file capacity on Windows. It is
 a point-in-time check. The speech threshold is independent of duck-test.
 Use CPU only, no concurrent Ear or other heavyweight workloads. A fresh
-process per utterance trades repeated initialization for reliable release.
+process per job trades repeated initialization for reliable release.
 
 Rust caps the metadata and audio stream, checks the duration ticks,
 sample count, finite values, clipping, speech activity and both edges,
@@ -160,6 +160,26 @@ sync and publish a unique file without replacement. The JSON reply holds
 the facts. There is no sidecar transaction. A crash can leave ignored
 staging or a complete preview before a reply. Never sweep other writers'
 files. The actor who enabled previews manages space and retention.
+
+## 5.2 scene protocol
+
+A [scene](speech-preview.md#direct-a-scene) uses the same session slot,
+one lease and one deadline. Rust resolves the bounded lines and allowed
+blends before admission. The final authorization carries the whole plan.
+The adapter prepares pronunciations together, opens one CPU session and
+reads the required synthetic arrays once. Each inference returns one
+newline-terminated JSON header followed by the exact count of little-endian
+float32 samples. A failure header aborts the job. No worker cache survives.
+
+The host bounds each header to 1024 bytes, checks sequence, tokens, load
+count and 600 frames per duration tick, and accounts for cumulative frames
+and pauses before extending the buffer. Each segment passes the same edge,
+activity, clipping and format checks as single text. Only the host appends
+digital silence. An atomic line count lets status report progress without
+touching sample memory. Truncation, trailing bytes or a failed exit abort
+publication. After clean exit the combined buffer passes validation again
+and the host publishes one complete file under the lease. Preview data
+never enters project History or the real-time callback.
 
 ## Later audio and decisions still open
 
