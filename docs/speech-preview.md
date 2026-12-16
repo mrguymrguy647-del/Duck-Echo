@@ -8,6 +8,9 @@ previews. No implicit import, music, reverb, voice reference, cloning, GPU,
 downloads, telemetry or renderer change. Treat text, shell history, tool
 transcripts and output as potentially sensitive. Use original short lines.
 
+For custom blends, a private library and pinned revisions in Studio, CLI
+and MCP, see [Voice Designer](voice-designer.md).
+
 For a fixed-speed comparison of paragraph and separate sentence
 delivery, see the [blind listening protocol](speech-comparison.md).
 

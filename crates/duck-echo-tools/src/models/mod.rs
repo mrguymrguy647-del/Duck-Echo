@@ -5,6 +5,7 @@ mod registry;
 mod review;
 mod song;
 mod speech;
+pub mod voice;
 mod worker;
 pub use worker::worker_entry;
 
@@ -128,6 +129,10 @@ impl Session {
     /// Submit one model tool call. Check status until pending is false.
     pub fn call(&mut self, args: &Value) -> Value {
         let result = self.dispatch(args);
+        self.response(args, result)
+    }
+
+    fn response(&self, args: &Value, result: Result<Value>) -> Value {
         let mut out = match result {
             Ok(mut v) => {
                 v["ok"] = true.into();

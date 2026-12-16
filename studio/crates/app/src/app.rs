@@ -83,6 +83,7 @@ impl AppMenu {
 
 /// The app.
 pub struct StudioApp {
+    pub(crate) designer: crate::designer::Designer,
     pub(crate) storage: crate::storage::Storage,
     /// The settings, saved whenever they change.
     pub settings: Settings,
@@ -221,6 +222,7 @@ impl StudioApp {
         };
         let mut app = StudioApp {
             storage: crate::storage::Storage::new(),
+            designer: Default::default(),
             settings,
             project,
             project_problem,
@@ -280,6 +282,7 @@ impl StudioApp {
 
     /// Stop what plays.
     pub fn stop(&mut self) {
+        self.designer.stop();
         self.speakers.stop();
         self.loading_song = None;
         self.playing = None;
@@ -357,7 +360,9 @@ impl StudioApp {
             }
         } else {
             self.shortcuts(&ctx);
-            if self.editor.is_some() {
+            if self.designer.open {
+                egui::CentralPanel::default().show(ui, |ui| self.designer_panel(ui));
+            } else if self.editor.is_some() {
                 egui::CentralPanel::default().show(ui, |ui| self.editor_screen(ui));
             } else if self.song_view.is_some() {
                 egui::CentralPanel::default().show(ui, |ui| self.song_screen(ui));

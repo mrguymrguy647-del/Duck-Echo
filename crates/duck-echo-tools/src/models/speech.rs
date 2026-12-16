@@ -16,7 +16,7 @@ use std::time::Instant;
 const ID: &str = "kokoro-v1";
 const PYTHON: &str = "DUCK_ECHO_SPEECH_PYTHON";
 const EXCLUSIVE: &str = "DUCK_ECHO_SPEECH_EXCLUSIVE";
-const FILES: [(&str, usize, &str); 2] = [
+pub(super) const FILES: [(&str, usize, &str); 2] = [
     (
         "kokoro-v1.0.onnx",
         325505369,

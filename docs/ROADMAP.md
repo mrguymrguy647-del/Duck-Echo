@@ -25,7 +25,7 @@ cargo run -p duck-echo-cli -- schema > schema/recipe.schema.json
 | 2 | Duck Echo Studio: an app for people, with no terminal | done |
 | 3 | Link with Duck Forge, the game engine | done (Duck Forge's part on its branch `claude/phase3-studio-sounds`) |
 | 4 | Duck Ear: listening models | |
-| 5 | Synthetic voices and optional offline speech and singing | 5.6 blind comparison prepared on Linux CPU, owner and Windows checks pending |
+| 5 | Synthetic voices and optional offline speech and singing | 5.6C Voice Designer tested on Linux CPU, listening and Windows checks open |
 | Later | Sample layers, video editor link | |
 
 Where the unfinished Phase 0 tasks went:
@@ -1767,9 +1767,41 @@ GPU work and larger engines separate.
   warnings in the listening guide. Probe 10–80 ms mutes against real
   rests and percussion. Retain the threshold given a gated rhythm false
   alarm and the risk of classifying musical gaps as faults.
-- [ ] Collect the owner's blind preferences before deciding on delivery.
-  Verify Windows playback, CLI, MCP and the optional real Ear scorer
+- [x] Record the owner's historical 5.6 picks, station D and horror C.
+  Both were only decent. These are controls for later comparisons.
+- [ ] Verify Windows playback, CLI, MCP and the optional real Ear scorer
   with the same recordings. Keep the original default in the meantime.
+
+### 5.6C Voice Designer and speech direction [Linux CPU prototype]
+
+[Voice Designer](voice-designer.md) starts from the verified 5.6
+snapshot. No 5.6B results or scores were available. Treat the existing
+offline Kokoro provider as provisional. Keep identity, naturalness and
+acting separate.
+
+- [x] Offer English design notes, editable blends and three matched
+  auditions of the same words in Studio, CLI and MCP. Explain keyword
+  and control limits. Preserve prior takes during refinement.
+- [x] Save a named, versioned voice with a private recognition preview.
+  Search across projects, duplicate, compare, rename, pin, upgrade and
+  roll back explicitly. Keep scene direction in guarded project history.
+- [x] Restore a custom synthetic speaker from pinned provider data.
+  Distinguish approximate recreation, saved speaker and preview only.
+  Refuse altered identity data and missing generation resources.
+- [x] Reuse offline after restart with the originating project unavailable.
+  Exercise Studio to MCP, MCP to Studio and CLI using new dialogue.
+  Verify version isolation, directed lines, explicit pace and pauses.
+  Prepare blinded reference and decoy trials in two directions per voice.
+- [x] Export and inspect data-only profiles, import into a clean library,
+  reuse identical revisions and handle conflicting IDs. Test interrupted
+  publication and keep the historical renderer and default intact.
+- [ ] Obtain 5.6B provider measurements and any actual owner feedback
+  before deciding provider suitability. No comparative result is inferred.
+- [ ] Collect the owner's blind continuity, naturalness and acting judgments.
+  Direction currently controls timing only. No trained emotional delivery
+  or word emphasis. Keep perceptual acceptance open.
+- [ ] Verify Windows 11, native audio playback, restart and transfer on
+  the intended PC. Keep optional CPU inference and local rights limits.
 
 ### Historical proposal | Voices from math only
 

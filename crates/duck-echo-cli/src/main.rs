@@ -45,6 +45,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Design, save, recall and direct synthetic voices. Pass JSON or - for stdin.
+    Voice {
+        request: String,
+        #[command(flatten)]
+        project: ProjectArgs,
+    },
     /// Manage test models and preview optional offline speech in DUCK_ECHO_MODEL_HOME. JSON, one-shot.
     Model {
         #[command(subcommand)]
@@ -622,6 +628,7 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     match cli.command {
+        Command::Voice { request, project } => voice(request, &project),
         Command::Model { action } => model(action),
         Command::Validate { recipe, json } => validate(&recipe, json),
         Command::Render {
@@ -1608,6 +1615,31 @@ fn model(action: ModelAction) -> ExitCode {
     };
     let session = duck_echo_tools::models::Session::new(Path::new("."), None);
     let reply = session.one_shot(&args, from.as_deref());
+    println!("{reply}");
+    if reply["ok"] == true {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
+}
+
+fn voice(mut request: String, project: &ProjectArgs) -> ExitCode {
+    use duck_echo_tools::models::voice;
+    use std::io::Read;
+    if request == "-" {
+        request.clear();
+        if std::io::stdin()
+            .take(voice::MAX_REQUEST_BYTES as u64 + 1)
+            .read_to_string(&mut request)
+            .is_err()
+        {
+            request.clear();
+        }
+    }
+    let reply = match open_root(project) {
+        Ok(root) => voice::execute_json(&root, project.by.into(), &request),
+        Err(e) => serde_json::json!(e.into_report()),
+    };
     println!("{reply}");
     if reply["ok"] == true {
         ExitCode::SUCCESS

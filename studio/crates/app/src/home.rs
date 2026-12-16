@@ -603,6 +603,15 @@ impl StudioApp {
                     if ui.add(theme::primary_button("New song")).clicked() {
                         self.run_async(Action::New(Kind::Song));
                     }
+                    if self.game.is_none()
+                        && ui
+                            .add_enabled(!self.storage_busy(), egui::Button::new("Voice Designer"))
+                            .clicked()
+                    {
+                        self.stop();
+                        self.designer.open = true;
+                        self.read_voice();
+                    }
                     let mut check_sounds = false;
                     let mut check_mix = false;
                     ui.menu_button("Check", |ui| {

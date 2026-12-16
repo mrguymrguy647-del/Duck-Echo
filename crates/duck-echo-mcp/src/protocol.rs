@@ -35,7 +35,7 @@ pub struct Server {
 impl Server {
     /// A server for `root`.
     pub fn new(root: Root) -> Self {
-        let models = Session::configured()
+        let models = (Session::configured() || duck_echo_tools::models::voice::configured())
             .then(|| Session::new(root.dir(), root.duck_forge().map(|f| f.dir())));
         Self { root, models }
     }
@@ -72,7 +72,7 @@ impl Server {
             "ping" => success(id, json!({})),
             "tools/list" => success(
                 id,
-                json!({ "tools": tools::definitions(self.models.is_some()) }),
+                json!({ "tools": tools::definitions(Session::configured()) }),
             ),
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(Value::as_str) else {

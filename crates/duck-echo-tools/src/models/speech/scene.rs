@@ -138,6 +138,20 @@ impl Plan {
         })
     }
 
+    // Only the trusted designer resolves speaker blends. The public scene
+    // schema still accepts exactly the two historical presets.
+    pub(in crate::models) fn designed(scene: Scene, blends: Vec<Value>) -> Result<Self> {
+        let mut plan = Self::scene("kokoro-v1", scene)?;
+        assert_eq!(plan.lines.len(), blends.len());
+        plan.settings["style"] = "designed".into();
+        for (i, blend) in blends.into_iter().enumerate() {
+            let line = &mut plan.settings["lines"][i];
+            line["style"] = "designed".into();
+            line["blend"] = blend;
+        }
+        Ok(plan)
+    }
+
     pub(in crate::models) fn scene_len(&self) -> Option<usize> {
         self.scene.then_some(self.lines.len())
     }

@@ -174,6 +174,10 @@ impl StudioApp {
     }
 
     pub(crate) fn request(&mut self, action: Intent) {
+        if self.designer.dirty() {
+            self.warn("Save the shared scene or discard your Voice Designer edits first.".into());
+            return;
+        }
         if self.unsaved_song() {
             self.warn("Review your unsaved timeline changes first.".into());
             return;
@@ -223,6 +227,7 @@ impl StudioApp {
         if ctx.input(|i| i.viewport().close_requested())
             && !self.storage.closing
             && (self.storage_busy()
+                || self.designer.dirty()
                 || self.unsaved_song()
                 || self.editor.as_ref().is_some_and(|e| e.has_local_edits()))
         {
@@ -273,7 +278,9 @@ impl StudioApp {
                     Ok(v) => app.say(v["done"].as_str().unwrap_or("History updated.").to_string()),
                     Err(e) => app.warn(e.into_report().errors[0].message.clone()),
                 }
-                if let Some(e) = &app.editor {
+                if app.designer.open {
+                    app.read_voice();
+                } else if let Some(e) = &app.editor {
                     app.refresh_sound(e.rel.clone(), None);
                 } else if app.song_view.is_some() {
                     app.refresh_song_async();

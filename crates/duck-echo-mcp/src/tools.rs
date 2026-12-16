@@ -163,6 +163,22 @@ fn tool(
 pub fn definitions(models: bool) -> Vec<Value> {
     let mut list = original_definitions();
     list.extend(commands::TABLE.iter().map(command_definition));
+    if duck_echo_tools::models::voice::configured() {
+        let pin = json!({"type":"object","description":"Exact id, revision and sha256 returned together by list or save."});
+        let mut voice=tool("voice","Voice Designer",
+            "Private synthetic characters. Read returns scene and token. Propose suggests a blend from description. Write the complete version 1 scene with expected=token, including design, audition, pin (null until selected), and lines with text, delivery, pace_percent and pause_after_ms. Audition the saved draft with expected, then poll status. Save a returned take with name, optionally parent for a new revision. List by query. Get or export by pin. Inspect a package before import. Explicitly write a pin into the scene and perform with expected. Moods set pace only. Use edit_undo with the exact write revision. Library publication persists across Undo.",
+            json!({
+                "action":{"type":"string","enum":["propose","read","write","audition","perform","save","duplicate","rename","list","get","compare","export","inspect","import","status","cancel"]},
+                "description":{"type":"string","maxLength":240},"scene":{"type":"object"},
+                "expected":{"type":"string","maxLength":64},"name":{"type":"string","maxLength":60},
+                "query":{"type":"string","maxLength":240},"offset":{"type":"integer","minimum":0,"maximum":512},
+                "take":{"type":"string","pattern":"^[a-f0-9]{64}$"},"pin":pin,"other":pin,"parent":pin,
+                "package":{"type":"object"},"as_new":{"type":"boolean"},"job":{"type":"integer","minimum":1}
+            }),&["action"],false);
+        voice["annotations"]["idempotentHint"] = false.into();
+        voice["annotations"]["destructiveHint"] = true.into();
+        list.push(voice);
+    }
     if models {
         let mut model=tool("model","Offline models, speech and song previews",
             "After completion pass the returned review object to action review, then poll status. Checks PCM and any bound plan. Optional asr and ear require separate host opt-in. Opt-in song_preview uses night-pop-v1. Use plan_only to inspect the score without synthesis. Copy score into song.score to edit notes and render a set with lead and backing. Vocal mode uses Alemon 3.5 for noncommercial previews only. Instrumental uses a synth lead. Opt-in speech_preview takes id kokoro-v1 and English text. speech_scene takes id kokoro-v1 and scene with 1-6 lines, 180 characters including separators. Control speed, inserted pauses and synthetic voice preset only. No trained emotions. Returns a disposable WAV name under the model home, no project edits. Test provider actions: register staged model-ID by id. Inspect, verify, load or switch by id. Probe hashes loaded data by id. Poll status while pending or cancel by job. Unload only this session.",
@@ -710,7 +726,15 @@ pub fn call(
     name: &str,
     args: &Value,
 ) -> Option<Outcome> {
-    if name == "model" {
+    if name == "voice" && duck_echo_tools::models::voice::configured() {
+        let value = models?.voice(root, Who::Agent, args);
+        return Some(Outcome {
+            is_error: value["ok"] != true,
+            value,
+            images: Vec::new(),
+        });
+    }
+    if name == "model" && duck_echo_tools::models::Session::configured() {
         let value = models?.call(args);
         return Some(Outcome {
             is_error: value["ok"] != true,

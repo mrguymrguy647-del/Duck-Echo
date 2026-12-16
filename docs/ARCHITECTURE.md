@@ -427,7 +427,7 @@ reference; `docs/phase1-design.md` explains the choices. In short:
 
 [Phase 5.0](phase5-design.md) adds an opt-in local model session in
 `duck-echo-tools/src/models`. The trusted CLI or MCP binary runs its
-own test worker with a separate registry. The shared session never
+own test worker with a separate registry. The test provider never
 calls a project writer, renderer, Studio or Ear. Future provider audio
 must first become an explicit, hash-pinned asset.
 
@@ -483,6 +483,16 @@ generation and applies gain only to listening copies. The bounded
 listening guide ranks finished mix warnings before part warnings.
 Detailed per-role evidence stays available. No extra worker or project
 state is needed.
+
+[Phase 5.6C](voice-designer.md) adds a separate opt-in private voice
+library and a shared project scene. All three clients use
+`duck-echo-tools/src/models/voice`. Only the explicit scene write enters
+project history. Library publication is append-only. Immutable pins
+resolve synthetic speaker mixtures against the pinned offline speech
+worker. Studio sends generation and file reads through the storage
+queue. Its playback callback copies preloaded samples. No new dependency,
+schema change to recipes or songs, or change to normal rendering.
+See the [storage and identity contract](phase5-design.md#56c-voice-designer).
 
 The earlier synthetic voice proposal below remains deferred.
 

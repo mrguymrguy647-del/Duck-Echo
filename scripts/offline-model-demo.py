@@ -157,7 +157,7 @@ class Host:
             assert answer["id"] == self.number
             return answer["result"]
 
-    def tool(self, name, **args):
+    def tool(self, name, /, **args):
         result = self.request("tools/call", dict(name=name, arguments=args))
         value = result["structuredContent"]
         assert json.loads(result["content"][0]["text"]) == value

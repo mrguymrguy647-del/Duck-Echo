@@ -271,6 +271,98 @@ reviews instead use a one-shot score call through the same bridge with
 no answer cache or log. Neither lease protects against independent
 services using other homes. Run these checks serially in private.
 
+## 5.6C Voice Designer
+
+[User guide, API and replay](voice-designer.md). This prototype builds
+on 5.6. The 5.6B measurements and listening scores were unavailable.
+Kokoro is provisional because it already runs offline under supervision
+and exposes native style tensors that can be composed and recovered.
+No comparison with untested providers, attribution of owner preference,
+or change of default follows from that choice.
+
+### Identity, draft and direction
+
+* A v1 `Profile` describes one immutable revision. Its name and original
+  English design notes are labels. The speaker contract is the exact
+  graph, voice bank, revision, CPU runtime and integer mixture. The
+  editable design belongs to an audition. A performance resolves its
+  complete pin and ignores the draft blend. Changing one line cannot
+  publish a voice.
+* The low palette uses `am_puck`, `am_michael`, `am_fenrir`, `am_onyx`
+  in that order. High uses `af_bella`, `af_heart`, `af_kore`, `af_sarah`.
+  For integers w (warmth) and t (texture) in 0–100 the four weights in
+  basis points are `(100-w)*(100-t)`, `w*(100-t)`, `(100-w)*t`, `w*t`.
+  The Rust host fixes the keys and recomputes the weights on import.
+  The existing adapter combines the corresponding style rows at the
+  current token length, in key order, and passes the result to Kokoro.
+  The weights sum to 10,000. This permits custom interpolation and
+  single-axis changes. Endpoints can reproduce a single bank style.
+  The slider names are subjective. The description never becomes an
+  arbitrary model instruction. No recording or speaker embedding input.
+* Each audition uses the exact draft and two variations, switching one
+  axis at a time by 50 points. All use speed 0.96, identical words and
+  one supervisor job. Rust slices the verified output and applies a
+  fixed gain per take toward a common integrated loudness target of
+  −23 LUFS or lower for sample peak headroom. It verifies the quantized
+  results within 0.05 LU. These mono 24 kHz PCM16 files stay private.
+  Blind listening copies can use a lower common target for true peaks.
+* A saved speaker restores a native conditioning recipe. The style rows
+  depend on the words and neural inference can vary on repeated runs.
+  Hashes detect data drift. They cannot certify perceived continuity.
+  A keyword suggestion is approximate. Missing resources allow preview
+  only if a verified local take exists. No substitution. Keep owner
+  judgments of identity, naturalness and acting separate.
+
+### Publication and trust
+
+One v1 scene in `dialogue.echo` is a normal project document. A write
+checks the expected SHA-256 of its exact previous bytes (or `new`),
+validates the scene and newly selected pin, then repeats the comparison
+under the existing transaction lock. Shared Undo uses the distinct
+history revision. Restoring identical bytes restores the same content
+token. The token is not a history generation counter. Performance takes
+a read-locked snapshot and releases the lock before inference. The
+receipt identifies that snapshot even if another actor subsequently
+edits the project. A render never writes the scene. Studio serializes
+these jobs on its storage queue. Playback reads and validates on that
+queue, then uses an owned PCM buffer in a dedicated output stream.
+
+The trusted operator configures `DUCK_ECHO_VOICE_HOME` separately.
+The only portable object is `{profile,sha256}`. SHA-256 covers the
+compact serde JSON of the v1 Rust profile in declaration order, with
+nested fields of provider and weight maps in sorted order. Use the
+export operation to encode it. It contains no scene words, take keys,
+WAVs, model files, machine paths or executable code. Treat names and
+descriptions as public. The checksum is not a signature. Inspect
+publisher, rights and local prerequisites separately. Only the pinned
+provider is accepted. Importing into an empty library may introduce
+an isolated revision without its ancestors.
+
+A pin contains an opaque 128-bit ID in lowercase hex, a positive u32
+revision and the exact profile digest. Publication holds the library
+writer lock through the latest-parent check and no-replace install of
+`voice-ID-REV.json`. Reads use immutable records. A second digest binds
+the local record to its optional take. The content-addressed WAV and
+receipt under `auditions/` publish before a profile can point to them.
+Each publication syncs a private file, installs it in the same directory
+without replacing a name and syncs the directory on Unix. A process
+crash can leave ignored stages or unreferenced takes. An exact retry
+can reuse matching take data or an identical import. Refresh before
+retrying an ambiguous save, especially for a fresh ID. Conflicting
+imports require cancellation or an explicit independent copy. Keep a
+backup of the whole library. No automatic pruning or repair of damaged
+data. Process-exit tests do not establish power-loss durability on every
+filesystem.
+
+Maximum request size is 32 KiB. Scene and record reads are limited to
+16 KiB, names to 60 characters and descriptions to 240. List reads at
+most 512 revisions, scans at most 8,192 directory entries and returns
+20 records per page. The take directory stays outside that enumeration.
+Audio reads cap at 1,440,044 bytes per file. Repeated auditions and
+previews consume disk. The trusted-local-filesystem assumptions above
+still apply, including no malicious races swapping paths. See
+[speech limits](speech-preview.md) for the optional worker environment.
+
 ## Later audio and decisions still open
 
 Generate into staging outside the project. Let a person or agent audition
