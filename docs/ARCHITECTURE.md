@@ -456,6 +456,13 @@ The optional song path reuses NumPy for the arrangement and ONNX
 Runtime CPU for a data-only DiffSinger instrument. No new Rust
 dependencies. See [song ownership](phase5-design.md#53-song-preview).
 
+[Phase 5.4](song-preview.md#edit-the-melody--version-1) moves the
+template, lyric mapping and note grid into Rust. Inspection and audio
+jobs use the same resolution. Explicit scores enable aligned mix, lead
+and backing export with a commit marker. This is a private preview
+contract. The project song schema, renderer, audio callback and locked
+dependencies are unchanged. See [the wire and publication rules](phase5-design.md#54-score-and-export).
+
 The earlier synthetic voice proposal below remains deferred.
 
 Formant synthesis would add a `formant` source and an optional

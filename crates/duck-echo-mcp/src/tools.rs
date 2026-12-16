@@ -165,16 +165,25 @@ pub fn definitions(models: bool) -> Vec<Value> {
     list.extend(commands::TABLE.iter().map(command_definition));
     if models {
         let mut model=tool("model","Offline models, speech and song previews",
-            "Opt-in song_preview uses night-pop-v1 with a structured song brief. Vocal mode uses Alemon 3.5 for noncommercial previews only. Instrumental uses a synth lead. Opt-in speech_preview takes id kokoro-v1 and English text. speech_scene takes id kokoro-v1 and scene with 1-6 lines, 180 characters including separators. Control speed, inserted pauses and synthetic voice preset only. No trained emotions. Returns a disposable WAV name under the model home, no project edits. Test provider actions: register staged model-ID by id. Inspect, verify, load or switch by id. Probe hashes loaded data by id. Poll status while pending or cancel by job. Unload only this session.",
+            "Opt-in song_preview uses night-pop-v1. Use plan_only to inspect the score without synthesis. Copy score into song.score to edit notes and render a set with lead and backing. Vocal mode uses Alemon 3.5 for noncommercial previews only. Instrumental uses a synth lead. Opt-in speech_preview takes id kokoro-v1 and English text. speech_scene takes id kokoro-v1 and scene with 1-6 lines, 180 characters including separators. Control speed, inserted pauses and synthetic voice preset only. No trained emotions. Returns a disposable WAV name under the model home, no project edits. Test provider actions: register staged model-ID by id. Inspect, verify, load or switch by id. Probe hashes loaded data by id. Poll status while pending or cancel by job. Unload only this session.",
             json!({
                 "action":{"enum":["list","register","inspect","verify","load","switch","probe","speech_preview","speech_scene","song_preview","status","cancel","unload"],"type":"string"},
                 "id":{"type":"string","pattern":"^[a-z0-9-]{1,48}$"},
                 "text":{"type":"string","minLength":1,"maxLength":180,"description":"Speech preview only. English letters, spaces and basic punctuation. Spell out numbers."},
+                "plan_only":{"type":"boolean","description":"song_preview only. Resolve score and line timing without inference or WAVs."},
                 "song":{"type":"object","required":["description","mode","duration_ms"],"additionalProperties":false,
                     "properties":{
                         "description":{"type":"string","enum":["nocturnal synth pop with glass keys","nocturnal synth pop with soft keys"]},
                         "mode":{"type":"string","enum":["vocal","instrumental"]},
                         "duration_ms":{"type":"integer","minimum":30000,"maximum":35000,"multipleOf":10},
+                        "score":{"type":"object","additionalProperties":false,"required":["version","ticks_per_beat","notes"],
+                            "properties":{"version":{"const":1},"ticks_per_beat":{"enum":[100,84000]},
+                                "notes":{"type":"array","minItems":30,"maxItems":54,"description":"Ordered one-based line and syllable. Absolute vowel start and length in ticks. Synth lead plays MIDI + 12.",
+                                "items":{"type":"object","required":["line","syllable","start","length","midi"],"additionalProperties":false,
+                                    "properties":{"line":{"type":"integer","minimum":1,"maximum":6},"syllable":{"type":"integer","minimum":1,"maximum":9},
+                                    "start":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1},
+                                    "midi":{"type":"integer","minimum":48,"maximum":76}}}}
+                            }},
                         "lyrics":{"type":"string","maxLength":360,"description":"Vocal only. Six lines of five to nine dictionary syllables."}
                     },
                     "oneOf":[{"properties":{"mode":{"const":"vocal"}},"required":["lyrics"]},

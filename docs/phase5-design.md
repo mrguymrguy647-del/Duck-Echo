@@ -214,6 +214,44 @@ phrase count. A failure cannot publish a fragment. The 180-second
 ceiling is specific to song jobs. A Linux CPU pilot needed about 38 s
 for six sung phrases alone. Native runtime memory and CPU time vary.
 
+## 5.4 Score and export
+
+The [score](song-preview.md#edit-the-melody--version-1) belongs only to
+song_preview. The 5.3 worker description above is historical. The new
+planner runs inside the session job under the same exclusive lease.
+Rust parses the small integer score, checks its bounds and resolves
+the original template when omitted. It verifies only the 3,618,488-byte
+dictionary for vocal planning. It retains that bounded buffer briefly,
+extracts the needed pronunciations and releases it before graph transfer.
+The returned phoneme durations and vowel targets are the exact grid
+sent to the embedded adapter. Inspection ends here. No Python or
+model weights are needed for this step.
+
+For vocal audio the remaining nine files stream once under the normal
+capacity and digest checks. The authorized JSON plan is bounded by the
+six lines, 54 notes and fixed dictionary, with a 64 KiB worker read
+limit. It contains the computed lines, mode flags, description and
+duration. The adapter never reads user-defined program text. The synth
+uses the same nominal notes without requiring the lexicon or graphs.
+The four CPU sessions and six progress events for a vocal render stay
+unchanged. In addition to the stereo mix, scored jobs return the actual
+mono lead and stereo accompaniment as little-endian float32 blocks in
+that order. Rust expects exactly 20 bytes per frame in total, rejects
+truncation or trailing bytes and waits for clean exit. A single-mix job
+still uses 8 bytes per frame. No worker lives through publication.
+
+The host validates and encodes each stream before creating a unique
+private song-parts directory. It uses exclusive creation and sync for
+each WAV, then writes and syncs a manifest with role, frame count and
+digest for each file. After a final cancellation and deadline check,
+the no-replace move of the marker to complete.json commits the set.
+Successful publication wins a cancellation race. All readers must
+require this marker and verify hashes. A normal error drops the owned
+temporary directory. An abrupt exit may leave an ignored uncommitted
+directory, or a complete set before acknowledgment. No global cleanup
+or power-loss directory durability is promised. These rules apply only
+to scores. A legacy call still uses single-file publication.
+
 ## Later audio and decisions still open
 
 Generate into staging outside the project. Let a person or agent audition

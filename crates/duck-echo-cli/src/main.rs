@@ -1506,6 +1506,9 @@ enum ModelAction {
     SongPreview {
         id: String,
         song: String,
+        /// Resolve timing and lyrics without loading the singer or creating audio.
+        #[arg(long)]
+        plan_only: bool,
         #[arg(long, default_value_t = 180000)]
         timeout_ms: u64,
     },
@@ -1554,6 +1557,7 @@ fn model(action: ModelAction) -> ExitCode {
         SongPreview {
             id,
             song,
+            plan_only,
             timeout_ms,
         } => {
             let Ok(song) = serde_json::from_str::<serde_json::Value>(&song) else {
@@ -1564,7 +1568,7 @@ fn model(action: ModelAction) -> ExitCode {
                 return ExitCode::from(2);
             };
             (
-                json!({"action":"song_preview","id":id,"song":song,"timeout_ms":timeout_ms}),
+                json!({"action":"song_preview","id":id,"song":song,"plan_only":plan_only,"timeout_ms":timeout_ms}),
                 None,
             )
         }

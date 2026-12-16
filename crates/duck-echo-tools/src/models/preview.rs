@@ -179,7 +179,7 @@ pub(super) fn transfer(
 
 pub(super) fn send_asset(
     home: &Path,
-    input: &mut ChildStdin,
+    input: &mut impl Write,
     asset: (&str, usize, &str),
     budget: &Budget,
 ) -> Result<()> {

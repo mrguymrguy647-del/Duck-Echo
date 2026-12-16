@@ -275,3 +275,39 @@ fn song_both_modes_require_opt_in_and_only_allow_song_options() {
     d.error(&["song-preview", "night-pop-v1", "{"], "invalid_argument");
     assert_eq!(fs::read_dir(&d.project).unwrap().count(), 0);
 }
+
+#[test]
+fn inspect_song_timing_without_a_runtime_and_reject_unknown_note_options() {
+    let d = Demo::new("cli-song-plan");
+    let mut input: Value =
+        serde_json::from_str(include_str!("../../../examples/song-preview/turns.json")).unwrap();
+    input["mode"] = "instrumental".into();
+    input.as_object_mut().unwrap().remove("lyrics");
+    let out = Command::new(env!("CARGO_BIN_EXE_duck-echo"))
+        .args([
+            "model",
+            "song-preview",
+            "night-pop-v1",
+            &input.to_string(),
+            "--plan-only",
+        ])
+        .env_remove("DUCK_ECHO_SONG_PYTHON")
+        .env("DUCK_ECHO_SONG_EXCLUSIVE", "1")
+        .env("DUCK_ECHO_MODEL_HOME", &d.home)
+        .current_dir(&d.project)
+        .output()
+        .unwrap();
+    let plan: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(out.status.success(), "{plan}");
+    assert_eq!(plan["score"], input["score"]);
+    assert_eq!(plan["grid"]["octave_offset_semitones"], 12);
+    assert_eq!(plan["lines"][4]["notes"][5]["start_frame"], 992250);
+    assert!(plan.get("preview").is_none() && plan.get("worker").is_none());
+    input["score"]["notes"][37]["file"] = "test.wav".into();
+    let bad = d.call(&["song-preview", "night-pop-v1", &input.to_string()], false);
+    assert_eq!(
+        bad["errors"][0]["path"],
+        "arguments.song.score.notes[37].file"
+    );
+    assert_eq!(fs::read_dir(&d.project).unwrap().count(), 0);
+}

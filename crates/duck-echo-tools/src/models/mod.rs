@@ -65,6 +65,8 @@ enum Request {
     SongPreview {
         id: String,
         song: song::Request,
+        #[serde(default)]
+        plan_only: bool,
         timeout_ms: Option<u64>,
     },
     Status {},
@@ -170,6 +172,14 @@ impl Session {
                 "Omit unused fields.",
             ));
         }
+        if args.pointer("/song/score").is_some_and(Value::is_null) {
+            return Err(failure(
+                "invalid_score",
+                "arguments.song.score",
+                "Null is not a score.",
+                "Omit the score or supply version 1.",
+            ));
+        }
         let request: Request = serde_json::from_value(args.clone()).map_err(|e| {
             failure(
                 "invalid_argument",
@@ -257,9 +267,11 @@ impl Session {
             Request::SongPreview {
                 id,
                 song,
+                plan_only,
                 timeout_ms,
             } => {
-                let plan = song::Plan::new(&id, song, timeout_ms)?;
+                let mut plan = song::Plan::new(&id, song, timeout_ms)?;
+                plan.inspect = plan_only;
                 if self.active.is_some() {
                     return Err(failure(
                         "busy",

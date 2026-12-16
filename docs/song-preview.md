@@ -82,7 +82,7 @@ to the `model` tool. Wait for the first result before the second request.
   360. The first dictionary pronunciation is used. Punctuation separates
   words. Unrecognized words, excessive consonant clusters or unsuitable
   meter can fail with a zero-based `line_index`. Nothing rewrites lyrics.
-- `instrumental` forbids lyrics. A synth plays the original motif over
+- `instrumental` forbids lyrics. A synth plays the selected melody over
   the same backing arrangement. This is a fresh render with its own
   lead and mix. It cannot be used as a phase-matched subtraction stem.
 - The CLI waits. MCP returns a job. Poll `{"action":"status"}` until
@@ -99,6 +99,159 @@ to the `model` tool. Wait for the first result before the second request.
   can vary between runs. A successful job validates the file. Listen
   separately to check words and musical quality. Keep transcripts private.
   The operator manages preview retention.
+
+## Edit the melody | version 1
+
+**Inspect, edit one number, then render.** No external score file is read
+by the app. You send a plain JSON object. The editable score is separate
+from the diagnostic timing and from the project's song file format.
+Without a score, the same one-shot CLI and MCP requests as 5.3 still
+produce just a mix using the original melody.
+
+### CLI
+
+After the setup and environment steps above, work from the private
+disposable project. These examples use Bash and jq. Keep the plan
+outside the project. It includes the exact words.
+
+```bash
+bin="$root/target/release/duck-echo"
+brief=$(cat "$root/examples/song-preview/last-train.json")
+"$bin" model song-preview night-pop-v1 "$brief" --plan-only > "$lab/plan.json"
+jq -e '.ok and .lines[4].notes[5].word == "turns" and .score.notes[37].midi == 62' "$lab/plan.json"
+jq '.score.notes[37], .lines[4].notes[5]' "$lab/plan.json"
+original=$(jq -c '.intent + {score}' "$lab/plan.json")
+higher=$(jq -c '(.score.notes[] | select(.line==5 and .syllable==6) | .midi) = 67' <<< "$original")
+"$bin" model song-preview night-pop-v1 "$higher" --plan-only > "$lab/higher-plan.json"
+"$bin" model song-preview night-pop-v1 "$original" > "$lab/a.json"
+"$bin" model song-preview night-pop-v1 "$higher" > "$lab/b.json"
+refrain=$(cat "$root/examples/song-preview/refrain.json")
+"$bin" model song-preview night-pop-v1 "$refrain" > "$lab/c.json"
+synth=$(jq -c 'del(.lyrics) | .mode="instrumental"' <<< "$refrain")
+"$bin" model song-preview night-pop-v1 "$synth" > "$lab/synth.json"
+jq '.manifest,.preview,.lead,.backing' "$lab/b.json"
+```
+
+The [original](../examples/song-preview/original.json) and
+[one-note revision](../examples/song-preview/turns.json) are complete
+briefs. The [refrain](../examples/song-preview/refrain.json) changes
+both the rhythm and the pitches of the final two lines. Read each
+response and check success before continuing. The CLI exits 2 on error.
+
+### MCP
+
+Use the same model tool and job protocol as above. Send this argument
+object to inspect the vocal line mapping. Poll status until completion.
+
+```json
+{
+  "action": "song_preview",
+  "id": "night-pop-v1",
+  "plan_only": true,
+  "song": {
+    "mode": "vocal",
+    "description": "nocturnal synth pop with glass keys",
+    "duration_ms": 32500,
+    "lyrics": "The last train left a line of light\nAcross the river, out of sight\nI heard a laugh behind the door\nMy shadow moved one beat before\nStay till the signal turns to gold\nStay till the rails turn cold"
+  }
+}
+```
+
+On success use the terminal result's `intent` as the next `song` and
+copy the returned `score` into `song.score`. Never submit the diagnostic
+`lines` as score data. The following client-side Python accepts the
+terminal structured content as a dictionary and builds the arguments
+for the edit and the render. Submit each object separately. The render
+revalidates everything, even if planning was skipped.
+
+```python
+from copy import deepcopy
+
+def edit_turns(result):
+    assert result["ok"] and not result["pending"]
+    assert result["lines"][4]["notes"][5]["word"] == "turns"
+    song = dict(result["intent"], score=deepcopy(result["score"]))
+    target, = (n for n in song["score"]["notes"]
+               if (n["line"], n["syllable"]) == (5, 6))
+    assert target["midi"] == 62
+    target["midi"] = 67
+    render = dict(action="song_preview", id="night-pop-v1", song=song)
+    return dict(render, plan_only=True), render
+```
+
+A synth lead uses the same score. Remove lyrics, set mode to
+`instrumental` and submit again. It plays one octave higher.
+The note numbers in the editable score never change automatically.
+
+### Rules and timing
+
+- Supply only `version` (integer 1), `ticks_per_beat` (100 or 84000)
+  and `notes`. The 52-beat timeline has six eight-beat phrases and
+  four final backing beats. One beat is `duration_ms / 52` milliseconds.
+  Absolute positions count from zero. 100 ticks per beat represents
+  the original tune exactly. The finer grid preserves all interpolated
+  subdivisions when the original template fits different syllable counts.
+- Every note contains five integers. Lines 1–6 each have 5–9 syllables
+  starting at 1. Use consecutive `line`, `syllable` pairs in order,
+  one note per syllable. `midi` is 48–76 inclusive with A4 = 69.
+  `start` is the intended vowel position in ticks and `length` is
+  the distance to note release, from 0.2 through 4 beats. End by
+  beat 7.6 of each phrase to allow a release. No overlaps, ties,
+  chords, repeated syllables or hidden transpositions. Shorten a note
+  without moving the next onset to write a rest. A note example is
+  `{"line":5,"syllable":6,"start":3600,"length":100,"midi":67}`.
+- Vocal planning verifies the pinned CMUdict dictionary and associates
+  the supplied words with the note IDs. A multisyllable word appears once
+  for each syllable. Instrumental planning needs no dictionary and checks
+  the timeline only. Planning needs the opt-in, private home and lease.
+  It starts no Python worker, opens no neural session and creates no audio.
+- `score` contains the nominal ticks. `lines[].notes[]` gives absolute
+  sample frames in the preview. Ends are exclusive. `start_frame` and
+  `end_frame` mark the resolved pitch interval. The corresponding
+  `start_error_frames` and `end_error_frames` are actual minus nominal.
+  For singing, `onset_frame` includes preceding consonants,
+  `start_frame` is the vowel target, and `vowel_end_frame` precedes the
+  coda and any incoming consonants. These are model inputs. Listen to
+  judge the acoustic result. Each line also reports its grid origin,
+  phonemes and durations in 512-sample hops. The first origin can be
+  negative because the provider renders a short preroll.
+- A legato onset borrows sustain from the preceding vowel. A rest
+  must fit the following onset and at least two silent hops.
+  Every vowel needs two hops. The vocal grid uses nearest-even rounding.
+  The synth uses sample-accurate starts and independently rounded lengths,
+  so its end can differ by a sample. Both modes retain the 44.1 kHz grid.
+- A misspelled score field or unsupported value returns `invalid_score`
+  with a zero-based location such as `arguments.song.score.notes[37].midi`.
+  For `invalid_lyrics` look for `line_index` and, for an unknown word,
+  `word_index` (both zero-based). Correct the request and inspect again.
+  A rejected score is never replaced by a default score.
+
+### Reading a scored preview
+
+A supplied score enables a three-file export. Resolve all returned
+paths against the private model home. Only trust a set with a complete
+`manifest.file` and matching SHA-256 for that file and all three WAVs.
+An interrupted job can leave an unmarked directory. Ignore it. Do not
+scan for loose files or delete another writer's output.
+
+| Reply | Contents |
+|---|---|
+| `preview` | Stereo mix with the normal master and alternating lead delays |
+| `lead` | Mono singing or mono synth from this very pass, before mix delays |
+| `backing` | Stereo accompaniment before the lead, delays and master |
+
+All three start at frame zero and have equal length. The singer uses
+the same phrase taper, leveling and saturation as the original preview.
+The dry lead includes its final level setting. The two parts use a
+reported `export_gain` of at most 1 for PCM16 headroom. The stereo mix
+adds alternating delayed copies at 63 and 91 ms and 0.75 and 1.5 beats,
+then applies saturation, peak scaling to 0.87 and a boundary envelope.
+Adding the exported parts cannot reproduce this nonlinear master.
+
+Run `scripts/offline-score-demo.py` with the same arguments as the
+regression driver below and a different new output directory to test
+inspection, exact scores, cancellation, failed export, successful retry,
+four real renders, hashes, History and guarded Undo on Linux.
 
 ## Regression driver
 

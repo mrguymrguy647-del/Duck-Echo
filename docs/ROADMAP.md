@@ -1729,6 +1729,20 @@ GPU work and larger engines separate.
   silence from estimated total quiet. Keep review audio private and out
   of model inputs. Defer speech realism until after 5.5.
 
+### 5.4 Editable singer notes [Linux CPU preview]
+
+- [x] Inspect dictionary syllables and an editable integer-tick score
+  using CLI or MCP. Use the same plan for singing and the synth lead.
+  Keep the existing unscored workflow. Commit aligned lead, backing
+  and mix from one pass and exercise interrupted publication.
+- [x] Compare the original D4 and edited G4 on “turns” in isolation.
+  [Rephrase the refrain](../examples/song-preview/refrain.json) with
+  two breaths and the same backing. Keep the existing bank pins.
+- [ ] Verify full Windows 11 jobs, cancellation, export and playback.
+  Include “laugh”, “one beat before”, “Stay till” and the final words
+  “gold” and “cold” in later listening checks. Use isolated singing
+  for pitch evidence. Keep scoring for 5.5 and realism work for later.
+
 ### Historical proposal | Voices from math only
 
 This earlier proposal remains an option for synthetic voices. It no

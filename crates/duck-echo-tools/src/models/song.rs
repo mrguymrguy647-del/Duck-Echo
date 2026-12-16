@@ -11,6 +11,8 @@ use std::process::{ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 mod audio;
+mod publish;
+mod score;
 
 const ID: &str = "night-pop-v1";
 const PYTHON: &str = "DUCK_ECHO_SONG_PYTHON";
@@ -34,11 +36,15 @@ pub(super) enum Request {
     Vocal {
         description: String,
         duration_ms: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        score: Option<Value>,
         lyrics: String,
     },
     Instrumental {
         description: String,
         duration_ms: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        score: Option<Value>,
     },
 }
 
@@ -47,6 +53,8 @@ pub(super) struct Plan {
     vocal: bool,
     frames: usize,
     pub deadline: Instant,
+    score: Option<score::Score>,
+    pub inspect: bool,
 }
 
 impl Plan {
@@ -68,16 +76,18 @@ impl Plan {
                 "Use 1 to 180000 milliseconds.",
             ));
         }
-        let (description, duration, lyrics) = match &song {
+        let (description, duration, lyrics, score) = match &song {
             Request::Vocal {
                 description,
                 duration_ms,
                 lyrics,
-            } => (description, *duration_ms, Some(lyrics)),
+                score,
+            } => (description, *duration_ms, Some(lyrics), score),
             Request::Instrumental {
                 description,
                 duration_ms,
-            } => (description, *duration_ms, None),
+                score,
+            } => (description, *duration_ms, None, score),
         };
         if !matches!(
             description.as_str(),
@@ -122,6 +132,8 @@ impl Plan {
             }
         }
         Ok(Self {
+            score: score.as_ref().map(score::Score::parse).transpose()?,
+            inspect: false,
             settings: json!(song),
             vocal: lyrics.is_some(),
             frames: duration as usize * 441 / 10,
@@ -145,6 +157,7 @@ fn bad_lyrics(line: Option<usize>) -> Value {
         "Use six English lines with 5 to 9 singable dictionary syllables each, up to 80 characters per line and 360 total. Use letters, spaces, internal apostrophes, commas, ! and ?.");
     if let Some(i) = line {
         err["line_index"] = i.into();
+        err["errors"][0]["path"] = format!("arguments.song.lyrics.lines[{i}]").into();
     }
     err
 }
@@ -195,14 +208,12 @@ enum Event {
     },
     Error {
         error: String,
-        line: Option<usize>,
     },
 }
 
 fn event(out: &mut impl BufRead) -> Result<Event> {
     match preview::line(out)? {
-        Event::Error { error, line } => Err(match error.as_str() {
-            "lyrics" if line.is_some_and(|i| i < 6) => bad_lyrics(line),
+        Event::Error { error } => Err(match error.as_str() {
             "runtime" => unavailable(),
             "inference" => failure(
                 "inference",
@@ -218,6 +229,7 @@ fn event(out: &mut impl BufRead) -> Result<Event> {
 
 struct Output {
     samples: Vec<u8>,
+    stems: Option<(Vec<u8>, Vec<u8>)>,
     report: Value,
 }
 
@@ -263,52 +275,81 @@ fn receive(
     progress.store(10, Ordering::Relaxed);
     let mut samples = vec![0; frames * 8];
     out.read_exact(&mut samples).map_err(|_| crashed())?;
+    let stems = if plan.score.is_some() {
+        budget.check()?;
+        let mut lead = vec![0; frames * 4];
+        let mut backing = vec![0; frames * 8];
+        out.read_exact(&mut lead)
+            .and_then(|_| out.read_exact(&mut backing))
+            .map_err(|_| crashed())?;
+        Some((lead, backing))
+    } else {
+        None
+    };
     if !out.fill_buf().map_err(|_| crashed())?.is_empty() {
         return Err(crashed());
     }
     Ok(Output {
         samples,
+        stems,
         report: json!({"sessions":loaded,"load_ms":load_ms,"generation_ms":generation_ms,
         "syllables":syllables,"phrases":6}),
     })
 }
 
+struct Render<'a> {
+    home: &'a Path,
+    plan: &'a Plan,
+    pins: &'a [Pin<'a>],
+    resolution: &'a score::Resolution,
+}
+
 fn exchange(
-    home: &Path,
-    plan: &Plan,
+    render: Render,
     progress: &AtomicUsize,
     budget: &Budget,
     mut input: ChildStdin,
     output: ChildStdout,
 ) -> Result<Output> {
+    let Render {
+        home,
+        plan,
+        pins,
+        resolution,
+    } = render;
     let mut out = BufReader::new(output);
     input.write_all(b"?").map_err(|_| crashed())?;
     let free = preview::capacity(preview::line(&mut out)?)?;
-    let pins: Vec<Pin> = if plan.vocal {
-        serde_json::from_str(PINS).map_err(|_| crashed())?
-    } else {
-        Vec::new()
-    };
     let mut sizes = json!({});
-    for p in &pins {
+    for p in pins.iter().filter(|p| p.key != "dictionary") {
         sizes[p.key] = p.bytes.into();
     }
-    progress.store(1, Ordering::Relaxed);
     writeln!(input, "{sizes}").map_err(|_| crashed())?;
     let start = Instant::now();
-    let mut bytes = 0;
+    let bytes: usize = pins.iter().map(|p| p.bytes).sum();
     // JSON key order is also the wire order. The child gets no paths or package code.
     for key in sizes.as_object().unwrap().keys() {
         let pin = pins.iter().find(|p| p.key == key).ok_or_else(crashed)?;
         preview::send_asset(home, &mut input, (pin.file, pin.bytes, pin.sha256), budget)?;
-        bytes += pin.bytes;
     }
     budget.check()?;
     let ms = start.elapsed().as_secs_f64() * 1000.;
     progress.store(2, Ordering::Relaxed);
-    writeln!(input, "{}", plan.settings).map_err(|_| crashed())?;
+    let wire = json!({"duration_ms":plan.settings["duration_ms"],"description":plan.settings["description"],
+        "vocal":plan.vocal,"stems":plan.score.is_some(),"lines":resolution.lines});
+    writeln!(input, "{wire}").map_err(|_| crashed())?;
     drop(input);
     let mut result = receive(&mut out, plan, progress, budget)?;
+    if plan.vocal
+        && result.report["syllables"]
+            != json!(resolution
+                .lines
+                .iter()
+                .map(|l| l.notes.len())
+                .collect::<Vec<_>>())
+    {
+        return Err(crashed());
+    }
     result.report["available_mib"] = free.into();
     result.report["verified_files"] = pins.len().into();
     result.report["verified_bytes"] = bytes.into();
@@ -334,6 +375,24 @@ pub(super) fn run(
             "Stop Duck Ear and other model workloads, use one private home and set DUCK_ECHO_SONG_EXCLUSIVE=1."));
     }
     let _lease = worker::lease(home)?;
+    progress.store(1, Ordering::Relaxed);
+    let pins: Vec<Pin> = if plan.vocal {
+        serde_json::from_str(PINS).map_err(|_| crashed())?
+    } else {
+        Vec::new()
+    };
+    let resolve_start = Instant::now();
+    let resolution = score::resolve(home, &plan, &pins, &budget)?;
+    let resolve_ms = resolve_start.elapsed().as_secs_f64() * 1000.;
+    budget.check()?;
+    let mut reply = json!({"model":plan.target()["model"],"mode":plan.settings["mode"],
+        "intent":plan.settings,"score":resolution.score,"lines":resolution.lines,
+        "grid":{"sample_rate":44100,"frames":plan.frames,"beats":52,"hop_frames":if plan.vocal{512}else{1},
+        "octave_offset_semitones":if plan.vocal{0}else{12}},"plan_only":plan.inspect,"resolution_ms":resolve_ms});
+    if plan.inspect {
+        reply["completion_ms"] = (start.elapsed().as_secs_f64() * 1000.).into();
+        return Ok(reply);
+    }
     let runtime = preview::Runtime {
         python: PYTHON,
         adapter: ADAPTER,
@@ -341,21 +400,45 @@ pub(super) fn run(
     };
     let (pid, mut result) =
         preview::supervise(home, projects, &runtime, &budget, |input, output| {
-            exchange(home, &plan, progress, &budget, input, output)
+            exchange(
+                Render {
+                    home,
+                    plan: &plan,
+                    pins: &pins,
+                    resolution: &resolution,
+                },
+                progress,
+                &budget,
+                input,
+                output,
+            )
         })?;
     budget.check()?;
     let (wav, facts) = audio::validate(&result.samples, plan.frames)?;
     progress.store(11, Ordering::Relaxed);
     let publish = Instant::now();
-    let mut reply = preview::publish(home, &wav, facts, &budget, "song-")?;
+    let published = if let Some((lead, backing)) = result.stems {
+        publish::set(
+            home,
+            &budget,
+            (wav, facts),
+            &lead,
+            &backing,
+            plan.frames,
+            plan.vocal,
+        )?
+    } else {
+        preview::publish(home, &wav, facts, &budget, "song-")?
+    };
+    reply
+        .as_object_mut()
+        .unwrap()
+        .extend(published.as_object().unwrap().clone());
     result.report["publication_ms"] = (publish.elapsed().as_secs_f64() * 1000.).into();
     reply["completion_ms"] = (start.elapsed().as_secs_f64() * 1000.).into();
-    reply["model"] = plan.target()["model"].clone();
-    reply["mode"] = plan.settings["mode"].clone();
     reply["settings"] = json!({"bars":13,"beats_per_bar":4,"bpm":3120000./plan.settings["duration_ms"].as_f64().unwrap(),
         "lead":if plan.vocal{"singing"}else{"synth"},"keys":if plan.settings["description"].as_str().unwrap().contains("glass"){"glass"}else{"soft"},
         "cache_hit":false});
-    reply["intent"] = plan.settings;
     reply["worker"] = result.report;
     reply["released_pid"] = pid.into();
     Ok(reply)

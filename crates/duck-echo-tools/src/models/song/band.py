@@ -89,24 +89,24 @@ def accompaniment(frames, beat, glass):
     return mix
 
 
-def arrange(plan, singer, units, progress):
+def arrange(plan, singer, progress):
     frames = plan["duration_ms"]*RATE//1000
     beat = frames/(52*RATE)
     band = accompaniment(frames, beat, "glass" in plan["description"])
     lead = np.zeros(frames, np.float32)
-    for i in range(6):
+    for i,line in enumerate(plan["lines"]):
         if singer:
-            voice = singer.render(i,units[i],beat)
-            start = round((8*i*beat-.18)*RATE)
+            voice = singer.render(i,line)
+            start = line["origin_frame"]
             # Taper only the silence pads. Lock the line's active level to the band.
             voice = voice*gate(np.arange(len(voice))/RATE,.02,.04)
             voice = np.tanh(voice*(.26/voice.std()))
             skip = max(0,-start)
             lead[start+skip:start+len(voice)] += voice[skip:]
         else:
-            for note, a, b in zip(MELODY[i], STARTS[i], (*STARTS[i][1:],7.42)):
-                t = round((i*8+a)*beat*RATE)
-                bell = key(note+12,(b-a)*beat,"lead")
+            for note in line["notes"]:
+                t = note["start_frame"]
+                bell = key(note["midi"]+12,(note["end_frame"]-t)/RATE,"lead")
                 lead[t:t+len(bell)] += bell
         progress(i+1)
     # The arrangement is generated in stereo, with a short alternating delay.
@@ -118,4 +118,4 @@ def arrange(plan, singer, units, progress):
     mix = np.tanh(mix)
     mix *= .87/np.max(np.abs(mix))
     mix *= gate(np.arange(frames)/RATE,.024,1.04)[:,None]
-    return mix.astype("<f4")
+    return (mix, lead, band) if plan["stems"] else (mix,)

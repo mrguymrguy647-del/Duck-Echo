@@ -2178,3 +2178,24 @@ fn models_song_keeps_both_modes_separate_and_cannot_evict_a_worker() {
     host.model(json!({"action":"unload"}));
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
 }
+
+#[test]
+fn models_score_is_strict_even_for_inspection() {
+    let (mut host, root, _) = with_models("score_fields");
+    let song: Value =
+        serde_json::from_str(include_str!("../../../examples/song-preview/original.json")).unwrap();
+    for plan_only in [true, false] {
+        let mut args =
+            json!({"action":"song_preview","id":"night-pop-v1","song":song,"plan_only":plan_only});
+        args["song"]["score"]["notes"][37]["midi"] = 128.into();
+        let bad = host.model(args.clone());
+        assert_eq!(
+            bad["errors"][0]["path"],
+            "arguments.song.score.notes[37].midi"
+        );
+        assert_eq!(bad["pending"], false);
+        args["song"]["score"] = Value::Null;
+        assert_eq!(host.model(args)["errors"][0]["code"], "invalid_score");
+    }
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+}
