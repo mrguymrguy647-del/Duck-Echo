@@ -14,6 +14,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    if let Some(code) = duck_echo_tools::models::worker_entry() {
+        return code;
+    }
     let mut args = std::env::args().skip(1);
     let mut root = PathBuf::from(".");
     let mut duck_forge: Option<PathBuf> = None;
@@ -55,7 +58,7 @@ fn main() -> ExitCode {
             }
             "--help" | "-h" => {
                 println!(
-                    "duck-echo-mcp [--root DIR] [--duck-forge DIR] [--ear-program PROGRAM]\n\nDuck Echo tools as an MCP server over stdio. File paths given to tools\nare resolved against DIR (default: the current directory) and must stay\ninside it. With --duck-forge, game_send and game_list work with the games\nof that Duck Forge folder, writing only into their assets and art folders.\nWith --ear-program (or DUCK_ECHO_EAR), listen and analyze with ear: true use that\nDuck Ear program; otherwise the installed Ear, if there is one. The server\nkeeps one Ear, and stops it after 10 minutes with no question."
+                    "duck-echo-mcp [--root DIR] [--duck-forge DIR] [--ear-program PROGRAM]\n\nDuck Echo tools as an MCP server over stdio. File paths given to tools\nare resolved against DIR (default: the current directory) and must stay\ninside it. With --duck-forge, game_send and game_list work with the games\nof that Duck Forge folder, writing only into their assets and art folders.\nWith --ear-program (or DUCK_ECHO_EAR), listen and analyze with ear: true use that\nDuck Ear program; otherwise the installed Ear, if there is one. The server\nkeeps one Ear, and stops it after 10 minutes with no question.\nSet DUCK_ECHO_MODEL_HOME to a separate local directory to enable the model test tool."
                 );
                 return ExitCode::SUCCESS;
             }

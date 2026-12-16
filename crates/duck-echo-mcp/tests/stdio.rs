@@ -19,7 +19,16 @@ impl Session {
 
     /// Start the server with more arguments after `--root ROOT`.
     fn start_with(root: &Path, more: &[&std::ffi::OsStr]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_duck-echo-mcp"))
+        Self::configured(root, more, None)
+    }
+
+    fn configured(root: &Path, more: &[&std::ffi::OsStr], home: Option<&Path>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_duck-echo-mcp"));
+        command.env_remove("DUCK_ECHO_MODEL_HOME");
+        if let Some(path) = home {
+            command.env("DUCK_ECHO_MODEL_HOME", path);
+        }
+        let mut child = command
             .arg("--root")
             .arg(root)
             .args(more)
@@ -1919,4 +1928,156 @@ fn brief_note_budget_is_global_and_explicit_detail_wins() {
     assert!(!err);
     assert_eq!(checked["note_check"], *n);
     assert_eq!(checked["tracks"], detailed["tracks"]);
+}
+
+impl Session {
+    fn model(&mut self, args: Value) -> Value {
+        let (reply, err) = self.call("model", args);
+        assert_eq!(reply["ok"], !err, "{reply}");
+        reply
+    }
+
+    fn completed(&mut self, args: Value) -> Value {
+        use std::time::{Duration, Instant};
+        let mut result = self.model(args);
+        let job = result["job"].clone();
+        let start = Instant::now();
+        while result["pending"] == true && result["ok"] == true {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(2));
+            result = self.model(json!({"action":"status"}));
+            assert_eq!(result["job"], job);
+        }
+        result
+    }
+}
+
+fn with_models(name: &str) -> (Session, PathBuf, PathBuf) {
+    let dir = fresh_root(name);
+    let root = dir.join("project");
+    let home = dir.join("models");
+    std::fs::create_dir(&root).unwrap();
+    for id in ["model-a", "model-b"] {
+        let folder = home.join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        for src in std::fs::read_dir(Path::new("../../examples/models").join(id)).unwrap() {
+            let src = src.unwrap();
+            std::fs::copy(src.path(), folder.join(src.file_name())).unwrap();
+        }
+    }
+    let mut host = Session::configured(&root, &[], Some(&home));
+    for id in ["a", "b"] {
+        assert_eq!(
+            host.model(json!({"action":"register","id":id}))["verified"],
+            true
+        );
+    }
+    (host, root, home)
+}
+
+#[test]
+fn models_one_lease_two_hosts_and_explicit_switch() {
+    let (mut host, root, home) = with_models("model_hosts");
+    let mut other = Session::configured(&root, &[], Some(&home));
+    for args in [
+        json!({"action":"list","path":"../x"}),
+        json!({"action":"load","id":"a","program":"bad"}),
+        json!({"action":"probe","id":"a","fault":null}),
+        json!({"action":"load","id":"a","timeout_ms":0}),
+    ] {
+        assert_eq!(host.model(args)["errors"][0]["code"], "invalid_argument");
+    }
+    let a = host.completed(json!({"action":"load","id":"a"}));
+    assert_eq!(a["active"]["id"], "a", "{a}");
+    let load_b = json!({"action":"load","id":"b"});
+    assert_eq!(host.model(load_b.clone())["errors"][0]["code"], "busy");
+    assert_eq!(other.completed(load_b.clone())["errors"][0]["code"], "busy");
+    assert!(other.model(json!({"action":"unload"}))["released_pid"].is_null());
+    let switch = json!({"action":"switch","id":"b"});
+    let path = home.join("model-b/data-0.txt");
+    let old = std::fs::read(&path).unwrap();
+    std::fs::write(&path, vec![0; old.len()]).unwrap();
+    let failed = host.model(switch.clone());
+    assert_eq!(failed["errors"][0]["code"], "checksum_mismatch");
+    assert_eq!(failed["worker_pid"], a["worker_pid"]);
+    std::fs::write(path, old).unwrap();
+    let b = host.completed(switch);
+    assert_eq!(b["released_pid"], a["worker_pid"]);
+    assert_eq!(b["active"]["id"], "b");
+    let p = host.completed(json!({"action":"probe","id":"b"}));
+    assert_eq!(p["worker_pid"], b["worker_pid"]);
+    assert_eq!(
+        p["probe_sha256"],
+        "4379194bb336701c5b73b38bc32298bd8e3b720783ee57b9ddf8cbb0ac35b963"
+    );
+    assert_eq!(
+        host.model(json!({"action":"unload"}))["released_pid"],
+        b["worker_pid"]
+    );
+    assert_eq!(other.completed(load_b)["ready"], true);
+    other.model(json!({"action":"unload"}));
+}
+
+#[test]
+fn models_no_queue_recover_after_cancel_timeout_crash_and_host_death() {
+    let (mut host, root, home) = with_models("model_failures");
+    let load = json!({"action":"load","id":"a"});
+    let stall = json!({"action":"probe","id":"a","fault":"stall"});
+    assert_eq!(host.completed(load.clone())["ready"], true);
+    assert_eq!(
+        host.model(load.clone())["errors"][0]["code"],
+        "already_loaded"
+    );
+    let job = host.model(stall.clone());
+    assert_eq!(job["pending"], true);
+    assert_eq!(host.model(load.clone())["errors"][0]["code"], "busy");
+    assert_eq!(
+        host.model(json!({"action":"cancel","job":999}))["errors"][0]["code"],
+        "stale_job"
+    );
+    assert!(!host.call("get_preset", json!({"name":"coin"})).1);
+    let cancel = host.model(json!({"action":"cancel","job":job["job"]}));
+    assert_eq!(cancel["errors"][0]["code"], "cancelled");
+    assert_eq!(cancel["state"], "unloaded");
+    for (fault, code) in [("stall", "timeout"), ("crash", "worker_crash")] {
+        assert_eq!(host.completed(load.clone())["ready"], true);
+        let failed=host.completed(json!({"action":"probe","id":"a","fault":fault,"timeout_ms":if fault=="stall"{50}else{5000}}));
+        assert_eq!(failed["errors"][0]["code"], code, "{failed}");
+        assert_eq!(failed["state"], "unloaded");
+    }
+    assert_eq!(host.completed(load.clone())["ready"], true);
+    host.model(stall);
+    drop(host); // kill the actual MCP process with the worker waiting
+    let mut restarted = Session::configured(&root, &[], Some(&home));
+    let start = std::time::Instant::now();
+    loop {
+        let result = restarted.completed(load.clone());
+        if result["ready"] == true {
+            break;
+        }
+        assert_eq!(result["errors"][0]["code"], "busy", "{result}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+    restarted.model(json!({"action":"unload"}));
+}
+
+#[cfg(unix)]
+#[test]
+fn models_release_still_works_if_the_registry_disappears() {
+    let (mut host, _, home) = with_models("model_missing_home");
+    let loaded = host.completed(json!({"action":"load","id":"a"}));
+    assert_eq!(loaded["ready"], true);
+    std::fs::rename(&home, home.with_file_name("detached")).unwrap();
+    assert_eq!(
+        host.model(json!({"action":"list"}))["errors"][0]["code"],
+        "missing_file"
+    );
+    assert_eq!(
+        host.model(json!({"action":"status"}))["worker_pid"],
+        loaded["worker_pid"]
+    );
+    assert_eq!(
+        host.model(json!({"action":"unload"}))["released_pid"],
+        loaded["worker_pid"]
+    );
 }

@@ -28,6 +28,7 @@ pub mod history;
 pub mod instruments;
 pub mod measure;
 pub mod mix;
+pub mod models;
 pub mod notecheck;
 pub mod ogg;
 pub mod project;

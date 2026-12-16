@@ -45,6 +45,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Manage offline test models in DUCK_ECHO_MODEL_HOME. JSON, one-shot.
+    Model {
+        #[command(subcommand)]
+        action: ModelAction,
+    },
     /// Check a recipe or a song and report every problem with its field
     /// path.
     Validate {
@@ -612,8 +617,12 @@ impl From<Bits> for WavFormat {
 }
 
 fn main() -> ExitCode {
+    if let Some(code) = duck_echo_tools::models::worker_entry() {
+        return code;
+    }
     let cli = Cli::parse();
     match cli.command {
+        Command::Model { action } => model(action),
         Command::Validate { recipe, json } => validate(&recipe, json),
         Command::Render {
             recipe,
@@ -1461,4 +1470,50 @@ fn tool_error(e: ToolError, json: bool) -> ExitCode {
         eprint!("{report}");
     }
     ExitCode::from(code)
+}
+
+#[derive(Subcommand)]
+enum ModelAction {
+    /// Show registered model IDs and declared memory.
+    List,
+    /// Verify and pin model-ID/manifest.json in the selected home.
+    Register { id: String },
+    /// Read the pinned manifest and admission decision.
+    Inspect { id: String },
+    /// Check local file sizes and hashes.
+    Verify { id: String },
+    /// Load and release on exit. Use MCP for a persistent session.
+    Load { id: String },
+    /// Load FROM, release it, then load ID and release on exit.
+    Switch { from: String, id: String },
+    /// Load ID, hash the verified test data and release on exit.
+    Probe { id: String },
+    /// Show this process only. A fresh CLI starts unloaded.
+    Status,
+    /// Release this process only. Cannot unload another host.
+    Unload,
+}
+
+fn model(action: ModelAction) -> ExitCode {
+    use serde_json::json;
+    use ModelAction::*;
+    let (args, from) = match action {
+        List => (json!({"action":"list"}), None),
+        Register { id } => (json!({"action":"register","id":id}), None),
+        Inspect { id } => (json!({"action":"inspect","id":id}), None),
+        Verify { id } => (json!({"action":"verify","id":id}), None),
+        Load { id } => (json!({"action":"load","id":id}), None),
+        Switch { from, id } => (json!({"action":"switch","id":id}), Some(from)),
+        Probe { id } => (json!({"action":"probe","id":id}), Some(id)),
+        Status => (json!({"action":"status"}), None),
+        Unload => (json!({"action":"unload"}), None),
+    };
+    let session = duck_echo_tools::models::Session::new(Path::new("."), None);
+    let reply = session.one_shot(&args, from.as_deref());
+    println!("{reply}");
+    if reply["ok"] == true {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(2)
+    }
 }

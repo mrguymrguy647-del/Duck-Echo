@@ -8,6 +8,7 @@
 //! replaces it.
 
 use crate::tools;
+use duck_echo_tools::models::Session;
 use duck_echo_tools::root::Root;
 use serde_json::{json, Value};
 
@@ -28,12 +29,15 @@ mod code {
 /// Server state.
 pub struct Server {
     root: Root,
+    models: Option<Session>,
 }
 
 impl Server {
     /// A server for `root`.
     pub fn new(root: Root) -> Self {
-        Self { root }
+        let models = Session::configured()
+            .then(|| Session::new(root.dir(), root.duck_forge().map(|f| f.dir())));
+        Self { root, models }
     }
 
     /// Handle one line of input; returns the line to send back, if any.
@@ -66,7 +70,10 @@ impl Server {
         Some(match method {
             "initialize" => success(id, initialize(&params)),
             "ping" => success(id, json!({})),
-            "tools/list" => success(id, json!({ "tools": tools::definitions() })),
+            "tools/list" => success(
+                id,
+                json!({ "tools": tools::definitions(self.models.is_some()) }),
+            ),
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
                     return Some(error(
@@ -83,7 +90,7 @@ impl Server {
                         "`arguments` must be an object",
                     ));
                 }
-                match tools::call(&self.root, name, &args) {
+                match tools::call(&self.root, self.models.as_mut(), name, &args) {
                     Some(outcome) => success(id, outcome.into_result()),
                     None => error(
                         id,

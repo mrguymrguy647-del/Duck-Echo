@@ -425,7 +425,15 @@ reference; `docs/phase1-design.md` explains the choices. In short:
 
 ### Voice (roadmap Phase 5)
 
-Formant synthesis adds a `formant` source and an optional
+[Phase 5.0](phase5-design.md) adds an opt-in local model session in
+`duck-echo-tools/src/models`. The trusted CLI or MCP binary runs its
+own test worker with a separate registry. The shared session never
+calls a project writer, renderer, Studio or Ear. Future provider audio
+must first become an explicit, hash-pinned asset. No new dependency.
+
+The earlier synthetic voice proposal below remains deferred.
+
+Formant synthesis would add a `formant` source and an optional
 `[layers.formant]` table:
 
 ```toml

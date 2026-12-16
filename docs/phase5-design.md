@@ -1,0 +1,178 @@
+# Phase 5.0 | Local model ownership
+
+The original formant proposal remains a possible extension of the math
+synthesizer. The expanded goal also includes optional offline speech and
+singing. Keep generation out of playback, rendering and project loading.
+No cloning, reference recordings of people or imitation of real people.
+5.0 proves orchestration with a **test-only** Rust provider. It produces
+a digest, never a voice. No account, network, installer, Python or GPU.
+
+## Responsibility and trust
+
+* Use the same Rust session in the CLI and MCP. A future Studio model
+  panel should own its own session on a background thread, send bounded
+  requests and display pending, success and error results on the frame
+  thread. Studio has no new controls in 5.0. No file or model operation
+  belongs in the audio callback.
+* A person sets DUCK_ECHO_MODEL_HOME in the host launch environment to an
+  existing, absolute, private local directory outside the project. This is
+  a second, explicit capability. Without it model storage is disabled.
+  The CLI treats its working directory as the project for this check.
+  Keep the directory separate from Duck Forge and Duck Ear too. Never
+  point it at an untrusted or shared writable tree. Use a local filesystem
+  supporting locks and hard links. Do not move files or substitute links
+  while in use. Like the project Root checks, this assumes no hostile
+  concurrent filesystem changes by another local process.
+* A person stages a package as `model-ID/manifest.json` and sibling data
+  files in that home. Both interfaces accept only IDs, never arbitrary
+  paths, commands or URLs. Registration verifies the whole staged package
+  and pins a separate manifest snapshot as `registered-ID.json`. Publish
+  a synced temporary file with an exclusive hard link. A crash can leave
+  an ignored temporary file, never a half-written record. Re-registering
+  identical metadata is safe. A different version needs a distinct ID or
+  a fresh home in 5.0. No automatic upgrades, deletion or project writes.
+  An interrupted publication may need re-registration after power loss.
+* Only the currently running, trusted Duck Echo binary can be the child.
+  No plugin search, shell, code from the package, downloaded weights or
+  project configuration. Files are data only. Hashes detect change since
+  registration. They cannot certify origin, license or quality. Approval
+  of providers and distribution rights must be separate decisions.
+
+## Lifetime and resources
+
+The MCP server owns at most one worker and one in-flight model job.
+List and inspect read the registry. Verify reads every file against the
+pinned record. Preflight checks integrity and the fixed test admission
+budget before switching. Reject unknown needs and excess requirements,
+even on a machine with ample memory. These are simulated policy limits
+for the fixture, never measurements, reservations or OS memory caps.
+
+Load, switch and probe return a job. Poll status until terminal, or
+cancel that job by number. Do not queue a second operation or discard
+an unobserved result. The one-shot CLI waits for completion and releases
+everything on exit. Another process can inspect the same models, but
+cannot control this session. Only the registry and local packages
+persist. There is no automatic reload on restart.
+
+A worker takes a nonblocking exclusive fs4 lock on the home's worker.lock
+**before loading data** and holds it until exit. Never remove the lock
+file. Its existence says nothing about ownership. Switching stops and
+waits for A before starting B. There is an intentional gap where another
+host can win the lock. In that case report busy and stay unloaded. Never
+silently fall back. A rejected preflight leaves A intact. A later failure
+can leave no model. Declare which actually holds. Other homes, Duck Ear,
+older hosts and unrelated programs can overlap. Close or budget those
+separately. A shared GPU scheduler and measured headroom are prerequisites
+for heavier providers.
+
+## What to reuse from Duck Ear
+
+The Ear bridge has capped lines, request IDs, time limits, log draining,
+process groups on Linux and a Windows job for descendants. The keeper
+reuses a child, drops it on transport failure and stops it on idle.
+Its installer uses a built-in catalog, sizes and SHA-256 checks, an
+installation marker and a self-test before recording success. Its model
+choices are distinct from verified availability. The bridge tests cover
+shutdown on EOF, timeout and drop including a child of the Ear.
+
+Reuse Duck Echo's SHA-256, the Ear cancellation flag and the same
+ownership and bounded-wait principles. Leave its protocols and installer
+alone. A test worker needs neither Python nor a process tree. It only
+reads one-byte commands and replies in bounded JSON lines, one outstanding
+command at a time. No stderr pipe to fill. On EOF it exits, even when
+simulating a lost reply. On timeout, cancellation, protocol failure or
+shutdown the host terminates and waits for the child. Explicit release
+replaces the Ear idle policy. Waiting happens outside MCP dispatch.
+Filesystem checks assume responsive local storage. A deadline cannot
+interrupt kernel I/O. Future engines with subprocesses must contain the
+whole tree, cap logs and authenticate their protocol and dependencies.
+
+## Later audio and decisions still open
+
+Generate into staging outside the project. Let a person or agent audition
+and explicitly accept a local asset. Validate its format, duration, levels,
+content hash and rights. Record provenance (provider, model revision,
+settings and seed) and commit the asset and reference through shared
+transactional edits with guarded Undo. Future renders read only verified
+pinned bytes, fail visibly on a missing or changed asset and never call
+a model. Regeneration is a separate edit. No recipe field changes here.
+
+Before 5.1, review VoxCPM2 for speech and emotion design, ACE-Step for
+song generation, DiffSinger for note-level singing and Duck Ear for
+evaluation as **candidates only**. Verify code, weights, training and
+output rights, provenance and voice safety, offline installation and
+operation with networking denied, dependency isolation, device support,
+startup, peak RAM and VRAM including concurrent use on the 12 GB RTX 4070
+and 32 GB Windows 11 PC, cleanup after faults, and listening quality
+with human review. None of these backend claims follows from this test.
+
+## Try it with local data
+
+Build with the cached dependencies. Put a **copy** of the two folders in
+`examples/models` into a separate empty directory. The tiny original text
+fixtures are dedicated to the public domain under CC0-1.0. Set
+`DUCK_ECHO_MODEL_HOME` for this process to that directory's absolute path.
+Use a working directory outside that directory. With the binaries on PATH:
+
+```text
+duck-echo model list
+duck-echo model register a
+duck-echo model register b
+duck-echo model inspect a
+duck-echo model verify b
+duck-echo model load a
+duck-echo model probe a
+duck-echo model switch a b
+duck-echo model status
+duck-echo model unload
+```
+
+Every CLI model command returns JSON. Probe loads its own model. Switch
+takes the starting and target IDs. The initial load is a snapshot. The
+final state is unloaded. Status and unload only concern that invocation.
+
+With the same environment, launch `duck-echo-mcp --root PROJECT`. Without
+the variable there is no additional tool in discovery. Call the single
+`model` tool with these arguments. Repeat status while pending after each
+load, probe or switch. Check ok and active before continuing.
+
+```jsonl
+{"action":"list"}
+{"action":"inspect","id":"a"}
+{"action":"verify","id":"b"}
+{"action":"load","id":"a"}
+{"action":"status"}
+{"action":"probe","id":"a"}
+{"action":"status"}
+{"action":"switch","id":"b"}
+{"action":"status"}
+{"action":"unload"}
+```
+
+MCP registration also takes an ID, e.g. `{"action":"register","id":"a"}`.
+A worker deadline is 5000 ms by default. Set `timeout_ms` from 1 to
+30000 on load, switch or probe. Probe alone accepts deliberate test faults
+`stall` and `crash`. Send `{"action":"cancel","job":4}` with the actual
+outstanding job number on that connection. Never reuse it after restart.
+A completed result wins a cancellation race. Otherwise cancellation,
+timeout or failure releases the worker and returns a diagnostic. Status
+collects a terminal result once. Pending success only acknowledges the
+request. Check errors, state and PID before taking the next step. Other
+project tools remain available while waiting. Unload is session-wide.
+
+Schema 1 JSON uses the exact fields in the fixtures. IDs contain 1–48
+lowercase ASCII letters, digits or hyphens. Use a printable version and
+license string up to 96 bytes each. Operations must be `["probe"]` and
+provider `duck-test`. Supply 1–8 distinct flat names beginning with
+`data-` (lowercase ASCII letters, digits, hyphens, dots or underscores,
+at most 64 bytes, no final dot). Each file has a positive byte count
+and a SHA-256 hex digest. Total data is capped at 64 KiB and metadata
+at 8 KiB. Probe returns the SHA-256 of the checked bytes concatenated
+in manifest order. `ram_mib` and `vram_mib` are optional unsigned
+integers. Missing or null is unknown. Zero is an explicit declaration.
+The simulated test budget is 64 MiB RAM and 0 MiB VRAM. Inspection
+evaluates declarations only. Registration and verification check bytes
+even if the model is inadmissible. Restore damaged data from a trusted
+copy. The worker checks the pinned manifest and data again under lease.
+This small synchronous host preflight must move off the dispatch thread
+before supporting large packages.

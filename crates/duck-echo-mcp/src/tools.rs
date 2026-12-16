@@ -160,9 +160,23 @@ fn tool(
 /// The `tools/list` entries: the original tools, then one tool per
 /// command (see `duck_echo_tools::commands`), with the command's name and
 /// arguments.
-pub fn definitions() -> Vec<Value> {
+pub fn definitions(models: bool) -> Vec<Value> {
     let mut list = original_definitions();
     list.extend(commands::TABLE.iter().map(command_definition));
+    if models {
+        let mut model=tool("model","Offline test models",
+            "Test provider only. Register staged model-ID by id. Inspect, verify, load or switch by id. Probe hashes loaded data by id. Poll status while pending or cancel by job. Unload only this session.",
+            json!({
+                "action":{"enum":["list","register","inspect","verify","load","switch","probe","status","cancel","unload"],"type":"string"},
+                "id":{"type":"string","pattern":"^[a-z0-9-]{1,48}$"},
+                "job":{"type":"integer","minimum":1},
+                "timeout_ms":{"type":"integer","minimum":1,"maximum":30000,"description":"Worker deadline for load, switch or probe."},
+                "fault":{"type":"string","enum":["stall","crash"],"description":"Probe only, deliberately fail the test worker."}
+            }), &["action"],false);
+        model["annotations"]["idempotentHint"] = false.into();
+        model["annotations"]["destructiveHint"] = true.into();
+        list.push(model);
+    }
     list
 }
 
@@ -653,7 +667,20 @@ fn create_from(
 }
 
 /// Run a tool. `None` for an unknown tool name.
-pub fn call(root: &Root, name: &str, args: &Value) -> Option<Outcome> {
+pub fn call(
+    root: &Root,
+    models: Option<&mut duck_echo_tools::models::Session>,
+    name: &str,
+    args: &Value,
+) -> Option<Outcome> {
+    if name == "model" {
+        let value = models?.call(args);
+        return Some(Outcome {
+            is_error: value["ok"] != true,
+            value,
+            images: Vec::new(),
+        });
+    }
     let empty = Map::new();
     let args = args.as_object().unwrap_or(&empty);
     let result = if commands::entry(name).is_some() {

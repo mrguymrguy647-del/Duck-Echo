@@ -25,7 +25,7 @@ cargo run -p duck-echo-cli -- schema > schema/recipe.schema.json
 | 2 | Duck Echo Studio: an app for people, with no terminal | done |
 | 3 | Link with Duck Forge, the game engine | done (Duck Forge's part on its branch `claude/phase3-studio-sounds`) |
 | 4 | Duck Ear: listening models | |
-| 5 | Voices made from math only | |
+| 5 | Synthetic voices and optional offline speech and singing | 5.0 test provider and local model management done |
 | Later | Sample layers, video editor link | |
 
 Where the unfinished Phase 0 tasks went:
@@ -1662,7 +1662,28 @@ Lessons from step 1, for the next builder:
   `cargo clippy -p duck-echo-ear --all-targets --target
   x86_64-pc-windows-gnu`: it needs no Windows linker to check.
 
-## Phase 5: voices from math only
+## Phase 5 | Synthetic voices and offline providers
+
+### 5.0 Local model management [done]
+
+[Design and usage](phase5-design.md). The CLI and a persistent MCP server
+can register, verify and switch two tiny test packages, check declared
+limits, run a digest probe, observe and cancel jobs, and release a worker.
+A process lock covers cooperating workers in one configured model home.
+No change to Studio, Ear, the deterministic renderer or project format.
+Run `python scripts/offline-model-demo.py --help` for the offline check.
+
+Before 5.1, verify licenses, data rights, safety against imitation,
+network isolation, dependency packaging, peak device and host memory,
+cleanup and actual listening quality. No backend is approved. Preserve
+the mathematical synthesis path and keep neural generation separate
+from deterministic rendering. See the design for the candidate list.
+
+### Historical proposal | Voices from math only
+
+This earlier proposal remains an option for synthetic voices. It no
+longer defines the first milestone or limits the whole phase.
+
 
 What Phase 5 should start with (from playtest 5: the agent could hear
 nothing itself, and the Ear helped only by comparing two versions on

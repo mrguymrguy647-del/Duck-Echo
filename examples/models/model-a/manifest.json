@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "a",
+  "version": "1.0",
+  "provider": "duck-test",
+  "operations": [
+    "probe"
+  ],
+  "license": "CC0-1.0",
+  "ram_mib": 1,
+  "vram_mib": 0,
+  "files": [
+    {
+      "name": "data-0.txt",
+      "bytes": 18,
+      "sha256": "2c985e99e04194ad48ec932279b9eb79f397210af54824cd3c42dedb962d19a4"
+    }
+  ]
+}
