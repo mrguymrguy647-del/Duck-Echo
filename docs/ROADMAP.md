@@ -1023,6 +1023,16 @@ Done in Phase 2 step 10 (a person and an agent together):
 * [ ] Repeat the [held volume checks](PERFORMANCE.md#held-volume-checks)
   in native Windows Studio on a disposable project.
 
+#### Stabilization stage 1, task 4 — agent workflow efficiency
+
+* [x] Measure release CLI and MCP workflows separately from discovery.
+  Record transport and visible text sizes, calls and follow-up reads.
+* [x] Add opt-in [short replies](ANALYSIS.md#short-replies-for-agents)
+  for analyze, render and compare. Preserve errors, explicit detail,
+  warnings, full defaults, file formats and guarded Undo.
+* [ ] Repeat on Windows with the target MCP client. Check whether it
+  exposes text, structured data or both before estimating model costs.
+
 Lessons for the next builder (step 10):
 
 * **Step numbers come back after an Undo.** The next new step takes the

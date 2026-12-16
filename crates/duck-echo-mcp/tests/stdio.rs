@@ -1792,3 +1792,131 @@ fn an_agent_sends_a_sound_into_a_duck_forge_game() {
         .unwrap()
         .contains("--duck-forge"));
 }
+
+#[test]
+fn brief_reports_preserve_warnings_images_assets_and_errors() {
+    let root = fresh_root("brief_render");
+    let mut s = started(&root);
+    let list = s.request("tools/list", json!({}));
+    for name in ["analyze", "render", "compare"] {
+        let tool = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap();
+        assert_eq!(
+            tool["inputSchema"]["properties"]["brief"]["type"],
+            "boolean"
+        );
+    }
+    let (err, failed) = s.call(
+        "render",
+        json!({"brief":"yes","path":"preset:coin","output":"bad.wav"}),
+    );
+    assert!(failed);
+    assert_eq!(err["errors"][0]["path"], "arguments.brief");
+    assert!(!root.join("bad.wav").exists());
+    assert!(!root.join("bad.wav.json").exists());
+
+    let mut args = json!({"recipe":{"version":0,"master":{"normalize_lufs":-2},"layers":[{"source":"sine"}]},
+        "output":"loud.wav", "per_layer":true, "picture":true});
+    let (full, err, image) = s.call_content("render", args.clone());
+    assert!(!err);
+    args["brief"] = json!(true);
+    let (brief, err, blocks) = s.call_content("render", args);
+    assert!(!err);
+    assert_eq!(image[1]["type"], "image");
+    assert_eq!(blocks[1], image[1]);
+    assert_eq!(brief["warnings"][0]["path"], "master.normalize_lufs");
+    assert!(brief["analysis"].get("onsets").is_none());
+    for key in [
+        "output",
+        "asset_file",
+        "asset",
+        "picture",
+        "warnings",
+        "layers",
+        "seed",
+        "ok",
+    ] {
+        assert_eq!(brief[key], full[key], "{key}");
+    }
+    let (error, failed) = s.call(
+        "analyze",
+        json!({"path":"loud.wav","brief":true,"notse":true}),
+    );
+    assert!(failed);
+    assert_eq!(error["errors"][0]["path"], "arguments.notse");
+    assert_eq!(error["errors"][0]["suggestion"], "notes");
+}
+
+#[test]
+fn brief_note_budget_is_global_and_explicit_detail_wins() {
+    let root = fresh_root("brief_song");
+    let mut s = started(&root);
+    let tracks: Vec<_> = (0..3)
+        .map(|i| {
+            let notes: Vec<_> = (0..4)
+                .map(|beat| json!({"beat":beat,"note":"hat","velocity":0.0}))
+                .collect();
+            json!({"name":format!("t{i}"),"instrument":"drums","notes":notes})
+        })
+        .collect();
+    let song =
+        json!({"version":0,"tempo":300,"bars":1,"sample_rate":8000,"tracks":tracks,"loop":true});
+    let mut args = json!({"recipe":song});
+    let (full, err) = s.call("analyze", args.clone());
+    assert!(!err, "{full}");
+    args["brief"] = json!(false);
+    assert_eq!(s.call("analyze", args.clone()), (full.clone(), false));
+    args["brief"] = json!(true);
+    let (short, err) = s.call("analyze", args.clone());
+    assert!(!err);
+    assert_eq!(s.call("analyze", args.clone()), (short.clone(), false));
+    let n = &short["note_check"];
+    assert_eq!(n["notes_written"], 12);
+    assert_eq!(n["notes_heard"], 0);
+    assert_eq!(
+        n["detail"],
+        json!({"tracks_total":3,"tracks_omitted":1,"problems_total":12,
+        "problems_by_status":{"missing":12},"problems_omitted":7,"extra_onsets_omitted":0})
+    );
+    assert_eq!(n["tracks"].as_array().unwrap().len(), 2);
+    assert_eq!(n["tracks"][0], full["note_check"]["tracks"][0]);
+    assert_eq!(n["tracks"][1]["problems"].as_array().unwrap().len(), 1);
+    assert_eq!(n["tracks"][1]["problems"][0]["path"], "tracks[1].notes[0]");
+    assert_eq!(short["is_silent"], true);
+    assert!(short["loudness_lufs"].is_null());
+    assert_eq!(short["loop_seam"], full["loop_seam"]);
+    args["notes"] = json!(true);
+    args["per_track"] = json!(true);
+    let (all, err) = s.call("analyze", args.clone());
+    assert!(!err);
+    args["brief"] = json!(false);
+    let (detailed, err) = s.call("analyze", args);
+    assert!(!err);
+    assert_eq!(all["note_check"], detailed["note_check"]);
+    assert_eq!(all["tracks"], detailed["tracks"]);
+    assert_eq!(
+        all["note_check"]["tracks"][2]["notes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+
+    let (mix, err) = s.call(
+        "render",
+        json!({"recipe":song,"output":"a.wav","brief":true}),
+    );
+    assert!(!err, "{mix}");
+    assert!(mix.get("note_check").is_none());
+    let (checked, err) = s.call(
+        "render",
+        json!({"recipe":song,"output":"b.wav","brief":true,"per_track":true}),
+    );
+    assert!(!err);
+    assert_eq!(checked["note_check"], *n);
+    assert_eq!(checked["tracks"], detailed["tracks"]);
+}

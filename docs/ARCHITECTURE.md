@@ -553,6 +553,22 @@ Rules the server keeps:
 * **Never silently.** Edits that cannot apply say which op and why; an
   invalid result changes no file.
 
+**Short measurement replies.** `duck-echo-tools/src/brief.rs` consumes
+a completed analysis, render or comparison only on explicit request.
+It clears the mix series before serialization, then replaces their
+fields with counts. Song checks keep five problems in document order
+across all tracks, with counts computed before truncation. Explicit
+note lists keep the full check. Requested images and stem analyses are
+independent of this limit. See [Analysis](ANALYSIS.md) for the contract.
+
+Both front ends leave full output on its original path. The CLI flag
+`--brief` implies JSON, while `--compact` still controls whitespace.
+MCP accepts `brief` on these three tools and returns the same value
+as text and structured content. Clients choose what to expose to a
+model. The transport length alone cannot measure model input.
+Errors bypass the short view, as do edits, revision guards, History,
+and the renderer's output files and sidecars.
+
 **Protocol.** MCP over stdio is newline-delimited JSON-RPC 2.0, and Duck
 Echo needs only `initialize`, `ping`, `tools/list` and `tools/call`. The
 server implements these directly on `serde_json`

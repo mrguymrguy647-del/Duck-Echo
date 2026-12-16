@@ -111,6 +111,7 @@ fn recipe_props() -> Value {
 
 fn extras_props() -> Value {
     json!({
+        "brief": { "type": "boolean", "description": "Omit mix series with counts and keep up to five note problems. notes:true keeps every note. Omit brief for full output." },
         "picture": { "type": "boolean", "description": "Add a PNG picture of the sound as an image block: level over time (peak and RMS, onset ticks) above a log-frequency spectrogram. `picture` in the result describes its axes. Default false." },
         "per_layer": { "type": "boolean", "description": "Also analyze each heard layer on its own, at the gain, timing and length it has in the mix, in `layers`. Recipes only. Default false." },
         "per_track": { "type": "boolean", "description": "Also analyze each heard track on its own, at the gain, timing and length it has in the mix, in `tracks`. Songs only. Default false." },
@@ -328,6 +329,7 @@ fn original_definitions() -> Vec<Value> {
             "Compare two sounds",
             &format!("What changed from `a` to `b`: a one-line summary (for example \"b is 3.0 LU louder, 20% brighter\"), b-minus-a deltas, waveform correlation, and both analyses. Each side is a path (WAV, recipe or song file, or preset:NAME) or an inline recipe or song object. The loudness delta is given only when both sides use the same loudness method. {LOUDNESS_NOTE}"),
             json!({
+                "brief": { "type": "boolean", "description": "Omit both sounds' sample arrays with counts. Default false." },
                 "a": { "description": "First sound: a path string, or a recipe or song object." },
                 "b": { "description": "Second sound: a path string, or a recipe or song object." }
             }),
@@ -942,6 +944,7 @@ fn run(
             plain(with_revision(result, revision.as_deref()))
         }
         "render" => {
+            let brief = opt_bool(args, "brief")?.unwrap_or(false);
             let src = source(root, args)?;
             let doc = load_doc(root, &src)?;
             let out_arg = req_str(args, "output")?;
@@ -1003,12 +1006,17 @@ fn run(
             )
             .map_err(|e| e.at("arguments.output"))?;
             let images = done.png.clone().into_iter().collect();
-            let mut v = to_value(&done);
+            let mut v = if brief {
+                duck_echo_tools::brief::render(done)
+            } else {
+                to_value(&done)
+            };
             v["output"] = json!(root.show(&out));
             v["asset_file"] = json!(root.show(&duck_echo_tools::asset::sidecar_path(&out)));
             Ok((v, images))
         }
         "analyze" => {
+            let brief = opt_bool(args, "brief")?.unwrap_or(false);
             let options = options_of(args, true)?;
             let ear = opt_bool(args, "ear")?.unwrap_or(false);
             let measure_doc = |src: Source| -> Result<measure::RecipeMeasurement, ToolError> {
@@ -1061,12 +1069,23 @@ fn run(
                 duck_echo_tools::ear::add_to_analysis(&keeper, &buffer, &mut measured)?;
             }
             let images = measured.png.clone().into_iter().collect();
-            Ok((to_value(&measured), images))
+            let result = if brief {
+                duck_echo_tools::brief::analyze(measured)
+            } else {
+                to_value(&measured)
+            };
+            Ok((result, images))
         }
         "compare" => {
+            let brief = opt_bool(args, "brief")?.unwrap_or(false);
             let a = audio_of(root, &args["a"], "a")?;
             let b = audio_of(root, &args["b"], "b")?;
-            plain(to_value(&duck_echo_tools::compare_buffers(&a, &b)))
+            let result = duck_echo_tools::compare_buffers(&a, &b);
+            plain(if brief {
+                duck_echo_tools::brief::compare(result)
+            } else {
+                to_value(&result)
+            })
         }
         "variations" => {
             let src = source(root, args)?;

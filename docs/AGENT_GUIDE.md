@@ -57,6 +57,12 @@ the argument, such as `arguments.output`), and often `allowed` and a
 `suggestion`. `validate` reports every problem in one call. Fix them all
 at once, then call again.
 
+For a shorter reply, use `brief: true` on MCP `render`, `analyze` or
+`compare` (CLI `--brief`). Check the render's `analysis`, warnings and
+loop seam directly. Skip a second analysis for those same facts.
+Omit `brief` for the full series or all note problems. See the analysis
+guide for examples and omission counts.
+
 ## Sound effects
 
 ### Pick the preset by category

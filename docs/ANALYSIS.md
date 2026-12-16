@@ -9,6 +9,56 @@ recipes and songs are rendered in memory. This page defines every field; the cod
 Silence means below -60 dBFS (0.001). The *active span* runs from the first
 to the last sample above that level.
 
+## Short replies for agents
+
+`--brief` prints short, single-line JSON for `analyze`, `render` and
+`compare`. On MCP set `"brief":true`. The default is full output.
+`--compact` on analyze and compare still only removes whitespace.
+Use the render response to evaluate the rendered mix in one call.
+
+**CLI** — From the project root, change one field on a disposable copy.
+Keep the revision from the second command.
+
+```sh
+duck-echo do file_copy_from '{"from":"preset:coin","to":"coin.toml"}' --by agent
+duck-echo do sound_set '{"file":"coin.toml","path":"layers[0].pitch.start","value":"D6"}' --by agent
+duck-echo render coin.toml -o coin.wav --seed 42 --brief
+duck-echo compare preset:coin coin.wav --brief
+```
+
+**MCP** — For an existing loop, send these `tools/call` parameters in
+order. Inspect the note check before writing the WAV.
+
+```json
+{"name":"analyze","arguments":{"path":"loop.toml","brief":true}}
+```
+
+```json
+{"name":"render","arguments":{"path":"loop.toml","output":"loop.wav","seed":42,"brief":true}}
+```
+
+Inspect `warnings`, `loop_seam.clean` for a loop, and `analysis` for
+loudness method, level, silence and clipping. A successful render alone
+does not certify note health. A missing check means unmeasured. Keep
+the original edit revision for guarded Undo and stop on conflict.
+
+* In the main analysis (at the top level for analyze, under `analysis`
+  for render and under `a` and `b` for compare), `omitted` gives the
+  full counts of `onsets`, `pitch_track` points, `energy_over_time`
+  slices and spectral `peaks`. The four fields are absent.
+* When measured, `note_check` keeps global counts. Its `tracks` contains
+  only tracks contributing to the first five problems in original order.
+  Use each problem's `path`, never its position in the short list.
+  `note_check.detail` gives `tracks_total`, `tracks_omitted`,
+  `problems_total`, `problems_omitted`, `problems_by_status` (including
+  omitted problems) and `extra_onsets_omitted`. Extra onsets are
+  informational. Uncertain notes are not a pass.
+* For the full diagnostic list and time series, analyze without brief.
+  Add `--solo voice5` or `"solo":["voice5"]` for one track. Use
+  `--notes` or `"notes":true` to keep every note and the complete
+  note check even in brief mode. Explicit per-track, per-layer and
+  picture results remain available in full and can be large.
+
 ## `analyze` fields
 
 | Field | Meaning |

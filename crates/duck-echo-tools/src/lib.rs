@@ -9,6 +9,7 @@ use std::fmt;
 use std::path::Path;
 
 pub mod asset;
+pub mod brief;
 pub mod commands;
 pub mod ear;
 pub mod ear_cards;

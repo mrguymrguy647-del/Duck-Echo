@@ -28,7 +28,7 @@ use duck_echo_tools::history::Who;
 use duck_echo_tools::project::Project;
 use duck_echo_tools::root::Root;
 use duck_echo_tools::song::files_next_to;
-use duck_echo_tools::{measure, Document, Options, ToolError};
+use duck_echo_tools::{brief, measure, Document, Options, ToolError};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -162,6 +162,9 @@ enum Command {
         /// Compact single-line JSON instead of pretty-printed.
         #[arg(long)]
         compact: bool,
+        /// Omit both sounds' sample arrays and report their counts in JSON.
+        #[arg(long)]
+        brief: bool,
     },
     /// Browse the built-in presets.
     Presets {
@@ -487,6 +490,10 @@ impl From<By> for Who {
 /// Extra measurements shared by `analyze` and `render`.
 #[derive(clap::Args)]
 struct ExtrasArgs {
+    /// Short JSON with counts instead of mix series and up to five note
+    /// problems. --notes keeps every note. Implies JSON for render.
+    #[arg(long)]
+    brief: bool,
     /// Also analyze each heard layer on its own, as heard in the mix
     /// (`layers` in the JSON). Recipes only.
     #[arg(long)]
@@ -720,10 +727,16 @@ fn main() -> ExitCode {
                     json,
                 },
         } => ear_check(&testset, &out, &part, fresh, ear_program, json),
-        Command::Compare { a, b, compact } => {
+        Command::Compare {
+            a,
+            b,
+            compact,
+            brief,
+        } => {
             let a = duck_echo_tools::load_audio(&a).map_err(|e| e.at("a"));
             let b = duck_echo_tools::load_audio(&b).map_err(|e| e.at("b"));
             match a.and_then(|a| b.map(|b| duck_echo_tools::compare_buffers(&a, &b))) {
+                Ok(c) if brief => print_json(&brief::compare(c), true),
                 Ok(c) => print_json(&c, compact),
                 Err(e) => tool_error(e, true),
             }
@@ -1252,7 +1265,11 @@ fn analyze(
                 }
                 eprintln!("wrote {}", path.display());
             }
-            print_json(&m, compact)
+            if args.brief {
+                print_json(&brief::analyze(m), true)
+            } else {
+                print_json(&m, compact)
+            }
         }
         Err(e) => tool_error(e, true),
     }
@@ -1266,6 +1283,7 @@ fn render(
     json: bool,
     args: &ExtrasArgs,
 ) -> ExitCode {
+    let json = json || args.brief;
     let doc = match duck_echo_tools::load_document(reference, &files_next_to(reference)) {
         Ok(doc) => doc,
         Err(e) => return tool_error(e.at("recipe"), json),
@@ -1293,6 +1311,9 @@ fn render(
             return tool_error(e.at("--picture"), json);
         }
         eprintln!("wrote {}", path.display());
+    }
+    if args.brief {
+        return print_json(&brief::render(done), true);
     }
     if json {
         return print_json(&done, false);
