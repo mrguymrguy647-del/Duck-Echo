@@ -67,6 +67,40 @@ fn parse_path(path: &str) -> Result<Vec<Seg>, String> {
     Ok(segs)
 }
 
+/// Can a pending slider still address its original field? Other fields
+/// can change independently. An array resize, or simultaneous changes to
+/// the target element and its siblings, can mean the index moved.
+pub(crate) fn same_field(mut old: &Value, mut new: &Value, path: &str) -> bool {
+    let Ok(parts) = parse_path(path) else {
+        return false;
+    };
+    for part in parts {
+        match part {
+            Seg::Key(key) => {
+                if !(old.is_object() && new.is_object()) {
+                    return old == new;
+                }
+                old = &old[&key];
+                new = &new[&key];
+            }
+            Seg::Index(index) => {
+                let (Some(a), Some(b)) = (old.as_array(), new.as_array()) else {
+                    return false;
+                };
+                if a.len() != b.len() || index >= a.len() {
+                    return false;
+                }
+                old = &a[index];
+                new = &b[index];
+                if old != new && (a[..index] != b[..index] || a[index + 1..] != b[index + 1..]) {
+                    return false;
+                }
+            }
+        }
+    }
+    old == new
+}
+
 fn op_error(op: &EditOp, i: usize, why: impl Into<String>) -> ToolError {
     ToolError::Invalid(Report::from_error(
         Issue::error(

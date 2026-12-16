@@ -7,6 +7,8 @@
 //! With `STUDIO_SCREENSHOTS=<folder>` it also saves a picture of each
 //! screen (this needs a graphics adapter; CI uses a software one).
 
+mod common;
+use common::wait_for_storage;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
@@ -193,6 +195,7 @@ fn recovery_keeps_the_last_good_scan_and_the_persons_draft() {
     std::fs::remove_file(&pending).unwrap();
     harness.get_by_label("Retry recovery").click();
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert!(harness.state().project_problem.is_none());
     assert!(harness.state().undo_title.is_some());
     assert_eq!(harness.state().editor.as_ref().unwrap().text, draft);
@@ -259,6 +262,7 @@ fn make_a_copy_rename_delete_and_undo_as_the_checklist_does() {
     // picture and length.
     button_on(&harness, "coin", "Make a copy").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     assert!(project.join("coin.toml").is_file());
     let text = std::fs::read_to_string(project.join("coin.toml")).unwrap();
     assert!(
@@ -293,6 +297,7 @@ fn make_a_copy_rename_delete_and_undo_as_the_checklist_does() {
     shoot(&mut harness, "04-rename");
     harness.get_by_label("Rename").click();
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert!(project.join("my coin.toml").is_file());
     assert!(!project.join("coin.toml").exists());
     let text = std::fs::read_to_string(project.join("my coin.toml")).unwrap();
@@ -307,11 +312,13 @@ fn make_a_copy_rename_delete_and_undo_as_the_checklist_does() {
     harness.run_steps(2);
     harness.get_by_label("Delete").click();
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert!(!project.join("my coin.toml").exists());
     assert!(harness.query_by_label("my coin").is_none());
     harness.get_by_label_contains("Deleted my coin.");
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert!(
         project.join("my coin.toml").is_file(),
         "Ctrl+Z brings it back"
@@ -319,6 +326,7 @@ fn make_a_copy_rename_delete_and_undo_as_the_checklist_does() {
     harness.get_by_label("my coin");
     harness.get_by_label("Redo").click();
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert!(
         !project.join("my coin.toml").exists(),
         "Redo deletes it again"
@@ -366,6 +374,7 @@ fn open_a_sound_and_edit_it_as_the_checklist_does() {
     harness.run_steps(3);
     button_on(&harness, "coin", "Make a copy").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     let before = std::fs::read_to_string(project.join("coin.toml")).unwrap();
 
     // 1. Open your coin: click its card. The text is on the left and the
@@ -376,6 +385,7 @@ fn open_a_sound_and_edit_it_as_the_checklist_does() {
         .unwrap();
     mine.click();
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert!(
         harness.state().editor.is_some(),
         "the card opens the editor: {:?}",
@@ -473,6 +483,7 @@ fn open_a_sound_and_edit_it_as_the_checklist_does() {
     // 7. History lists every change with "You".
     harness.get_by_label("History").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     harness.get_by_label("HISTORY");
     assert!(harness.query_all_by_label("You").count() >= 3);
     assert_eq!(
@@ -488,6 +499,7 @@ fn open_a_sound_and_edit_it_as_the_checklist_does() {
     // box in use.
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert_eq!(
         std::fs::read_to_string(project.join("coin.toml")).unwrap(),
         changed
@@ -495,6 +507,7 @@ fn open_a_sound_and_edit_it_as_the_checklist_does() {
     assert_eq!(harness.state().editor.as_ref().unwrap().text, changed);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert_eq!(
         std::fs::read_to_string(project.join("coin.toml")).unwrap(),
         before
@@ -508,6 +521,7 @@ fn open_a_sound_and_edit_it_as_the_checklist_does() {
         .get_by_label("Export WAV to my Duck Echo folder")
         .click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     assert!(project.join("exports").join("coin.wav").is_file());
     harness.get_by_label_contains("Exported");
 
@@ -516,6 +530,7 @@ fn open_a_sound_and_edit_it_as_the_checklist_does() {
     harness.run_steps(2);
     harness.get_by_label("Export 8 variants").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     let variants = project.join("exports").join("coin");
     for n in 1..=8 {
         assert!(
@@ -531,6 +546,7 @@ fn open_a_sound_and_edit_it_as_the_checklist_does() {
     // Back to Home.
     harness.get_by_label("< Home").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     assert!(harness.state().editor.is_none());
     harness.get_by_label("My sounds and songs");
     std::fs::remove_dir_all(&dir).ok();
@@ -546,12 +562,14 @@ fn open_a_song_in_the_timeline_as_the_checklist_does() {
     harness.run_steps(2);
     button_on(&harness, "duck_craft_day", "Make a copy").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     let mine = harness
         .query_all_by_label("duck_craft_day")
         .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
         .unwrap();
     mine.click();
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert!(
         harness.state().song_view.is_some(),
         "the card opens the timeline: {:?}",
@@ -630,6 +648,7 @@ fn open_a_song_in_the_timeline_as_the_checklist_does() {
 
     harness.get_by_label("< Home").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     assert!(harness.state().song_view.is_none());
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -652,6 +671,7 @@ fn click_at(harness: &mut Harness<'static, StudioApp>, at: egui::Pos2, times: us
         }
     }
     harness.run_steps(1);
+    wait_for_storage(harness);
     harness.run_steps(2);
 }
 
@@ -668,6 +688,7 @@ fn drag(harness: &mut Harness<'static, StudioApp>, from: egui::Pos2, to: egui::P
     }
     harness.drop_at(to);
     harness.run_steps(3);
+    wait_for_storage(harness);
 }
 
 fn song_text(dir: &Path) -> String {
@@ -683,6 +704,7 @@ fn edit_the_song_in_the_timeline_as_the_checklist_does() {
     harness.run_steps(2);
     button_on(&harness, "duck_craft_day", "Make a copy").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     harness.state_mut().open_song("duck_craft_day.toml");
     harness.run_steps(3);
     let before = song_text(&dir);
@@ -793,6 +815,7 @@ fn edit_the_song_in_the_timeline_as_the_checklist_does() {
     for _ in 0..5 {
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
         harness.run_steps(3);
+        wait_for_storage(&mut harness);
     }
     assert_eq!(song_text(&dir), before);
     let view = harness.state().song_view.as_ref().unwrap();
@@ -803,10 +826,12 @@ fn edit_the_song_in_the_timeline_as_the_checklist_does() {
     click_at(&mut harness, first.center(), 1);
     harness.key_press(egui::Key::Delete);
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert!(harness.query_by_label("keys: E5, bar 1, beat 1").is_none());
     harness.get_by_label_contains("Deleted the note");
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     harness.get_by_label("keys: E5, bar 1, beat 1");
 
     // Right-click an empty spot of the keys lane at bar 3: place a
@@ -828,6 +853,7 @@ fn edit_the_song_in_the_timeline_as_the_checklist_does() {
     harness.run_steps(3);
     harness.get_by_label("root_and_fifth").click();
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     harness.get_by_label_contains("Placed root_and_fifth on keys at bar 3");
     assert!(song_text(&dir).contains("bars = [3]"));
 
@@ -836,6 +862,7 @@ fn edit_the_song_in_the_timeline_as_the_checklist_does() {
     harness.run_steps(2);
     harness.get_by_label("chip_lead").click();
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     harness.get_by_label_contains("keys is played by chip_lead now");
     assert!(song_text(&dir).contains("instrument = \"chip_lead\""));
     shoot(&mut harness, "10-song-edited");
@@ -907,6 +934,7 @@ fn check_all_my_sounds_and_a_mix_from_the_home_screen() {
     harness.run_steps(2);
     harness.get_by_label("Check all my sounds").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     let checks = dir.join("Duck Echo").join("checks").join("all");
     let names: Vec<String> = std::fs::read_dir(&checks)
         .unwrap()
@@ -942,10 +970,13 @@ fn new_sound_new_song_duplicate_and_search() {
     harness.run_steps(2);
     harness.get_by_label("New sound").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     harness.get_by_label("New sound").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     harness.get_by_label("New song").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     assert!(project.join("new sound.toml").is_file());
     assert!(project.join("new sound 2.toml").is_file());
     assert!(project.join("new song.toml").is_file());
@@ -958,6 +989,7 @@ fn new_sound_new_song_duplicate_and_search() {
     harness.run_steps(2);
     harness.get_by_label("Duplicate").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     assert!(project.join("new song copy.toml").is_file());
 
     // Search: only what matches, in both halves.
@@ -1002,6 +1034,7 @@ fn instruments_and_example_songs_can_be_copied_too() {
     shoot(&mut harness, "06-instruments");
     button_on(&harness, "piano", "Make a copy").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     assert!(
         project.join("piano.toml").is_file(),
         "{:?} {:?}",
@@ -1019,6 +1052,7 @@ fn instruments_and_example_songs_can_be_copied_too() {
     }
     button_on(&harness, "four_bars", "Make a copy").click();
     harness.run_steps(2);
+    wait_for_storage(&mut harness);
     let text = std::fs::read_to_string(project.join("four_bars.toml")).unwrap();
     assert!(
         text.contains("Copy of the four_bars example song."),

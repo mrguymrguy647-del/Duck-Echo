@@ -58,19 +58,29 @@ pub(crate) fn write_checked(
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| io_error("create", dir, e))?;
     }
-    let temp = temp_path(path);
-    let mut file = std::fs::File::create_new(&temp).map_err(|e| io_error("create", &temp, e))?;
+    write_staged(path, &temp_path(path), bytes, check)
+}
+
+/// Transactional writes have already prepared the parent directory.
+/// Their staging names can be traced to one specific pending journal.
+pub(crate) fn write_staged(
+    path: &Path,
+    temp: &Path,
+    bytes: &[u8],
+    check: impl Fn() -> Result<(), ToolError>,
+) -> Result<(), ToolError> {
+    let mut file = std::fs::File::create_new(temp).map_err(|e| io_error("create", temp, e))?;
     let written = (|| {
         file.write_all(bytes)?;
         file.sync_all()
     })();
     drop(file);
     if let Err(e) = written {
-        let _ = std::fs::remove_file(&temp);
+        let _ = std::fs::remove_file(temp);
         return Err(io_error("write", path, e));
     }
-    rename_checked(&temp, path, check).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temp);
+    rename_checked(temp, path, check).inspect_err(|_| {
+        let _ = std::fs::remove_file(temp);
     })
 }
 

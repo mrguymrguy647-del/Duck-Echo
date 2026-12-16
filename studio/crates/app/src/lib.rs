@@ -22,6 +22,7 @@ pub mod song_screen;
 pub mod song_view;
 pub mod sound_screen;
 pub mod speaker;
+mod storage;
 pub mod theme;
 pub mod together;
 pub mod update;

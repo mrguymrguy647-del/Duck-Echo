@@ -176,10 +176,7 @@ fn path_segments(path: &str) -> Vec<Seg<'_>> {
 
 /// 1-based line and column of a byte offset.
 pub fn line_col(src: &str, byte_offset: usize) -> (usize, usize) {
-    let mut offset = byte_offset.min(src.len());
-    while !src.is_char_boundary(offset) {
-        offset -= 1;
-    }
+    let offset = boundary(src, byte_offset);
     let before = &src[..offset];
     let line = before.matches('\n').count() + 1;
     let col = before
@@ -189,6 +186,57 @@ pub fn line_col(src: &str, byte_offset: usize) -> (usize, usize) {
         .unwrap_or(0)
         + 1;
     (line, col)
+}
+
+fn boundary(src: &str, byte_offset: usize) -> usize {
+    let mut offset = byte_offset.min(src.len());
+    while !src.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+/// Span order can differ from source order in TOML. Record a line and
+/// column every 256 bytes so even a long, single-line document takes a
+/// bounded amount of work per key or value. Round down at UTF-8 boundaries.
+struct Positions<'a> {
+    src: &'a str,
+    checkpoints: Vec<(usize, usize)>,
+}
+
+impl<'a> Positions<'a> {
+    const STRIDE: usize = 256;
+
+    fn new(src: &'a str) -> Self {
+        let mut checkpoints = Vec::with_capacity(src.len() / Self::STRIDE);
+        let mut pos = (1, 1);
+        let mut start = 0;
+        for end in (Self::STRIDE..=src.len()).step_by(Self::STRIDE) {
+            let end = boundary(src, end);
+            pos = Self::advance(pos, &src[start..end]);
+            checkpoints.push(pos);
+            start = end;
+        }
+        Self { src, checkpoints }
+    }
+
+    fn at(&self, offset: usize) -> (usize, usize) {
+        let end = boundary(self.src, offset);
+        let block = end / Self::STRIDE;
+        if block == 0 {
+            return line_col(self.src, end);
+        }
+        let start = boundary(self.src, block * Self::STRIDE);
+        Self::advance(self.checkpoints[block - 1], &self.src[start..end])
+    }
+
+    fn advance((line, column): (usize, usize), text: &str) -> (usize, usize) {
+        let (lines, last) = line_col(text, text.len());
+        (
+            line + lines - 1,
+            if lines == 1 { column + last - 1 } else { last },
+        )
+    }
 }
 
 // ---------------------------------------------------------------- TOML
@@ -204,30 +252,31 @@ pub fn parse_toml(src: &str) -> Result<Node, Box<Issue>> {
         Box::new(issue)
     })?;
     let span = table.span();
+    let positions = Positions::new(src);
     Ok(Node {
-        value: toml_table(src, table.into_inner()),
-        pos: Some(line_col(src, span.start)),
+        value: toml_table(&positions, table.into_inner()),
+        pos: Some(positions.at(span.start)),
     })
 }
 
-fn toml_table(src: &str, table: toml::de::DeTable<'_>) -> Value {
+fn toml_table(positions: &Positions<'_>, table: toml::de::DeTable<'_>) -> Value {
     let entries = table
         .into_iter()
         .map(|(k, v)| {
-            let key_pos = Some(line_col(src, k.span().start));
+            let key_pos = Some(positions.at(k.span().start));
             Entry {
                 key: k.into_inner().into_owned(),
                 key_pos,
-                node: toml_node(src, v),
+                node: toml_node(positions, v),
             }
         })
         .collect();
     Value::Table(entries)
 }
 
-fn toml_node(src: &str, v: toml::Spanned<toml::de::DeValue<'_>>) -> Node {
+fn toml_node(positions: &Positions<'_>, v: toml::Spanned<toml::de::DeValue<'_>>) -> Node {
     use toml::de::DeValue;
-    let pos = Some(line_col(src, v.span().start));
+    let pos = Some(positions.at(v.span().start));
     let value = match v.into_inner() {
         DeValue::String(s) => Value::Str(s.into_owned()),
         DeValue::Integer(i) => {
@@ -242,15 +291,11 @@ fn toml_node(src: &str, v: toml::Spanned<toml::de::DeValue<'_>>) -> Node {
         DeValue::Datetime(d) => Value::Datetime(d.to_string()),
         DeValue::Array(items) => Value::Array(
             items
-                .iter()
-                .cloned()
-                .map(|item| toml_node(src, item))
+                .into_iter()
+                .map(|item| toml_node(positions, item))
                 .collect(),
         ),
-        DeValue::Table(t) => Value::Table(match toml_table(src, t) {
-            Value::Table(e) => e,
-            _ => unreachable!(),
-        }),
+        DeValue::Table(t) => toml_table(positions, t),
     };
     Node { value, pos }
 }
@@ -280,19 +325,22 @@ pub fn parse_json(src: &str) -> Result<Node, Box<Issue>> {
             Issue::error(Code::Syntax, "", msg).at(e.line(), e.column()),
         ));
     }
-    let mut p = JsonSpans { src, i: 0 };
+    let mut p = JsonSpans {
+        positions: Positions::new(src),
+        i: 0,
+    };
     p.ws();
     Ok(p.value())
 }
 
 struct JsonSpans<'a> {
-    src: &'a str,
+    positions: Positions<'a>,
     i: usize,
 }
 
 impl JsonSpans<'_> {
     fn bytes(&self) -> &[u8] {
-        self.src.as_bytes()
+        self.positions.src.as_bytes()
     }
 
     fn peek(&self) -> u8 {
@@ -306,7 +354,7 @@ impl JsonSpans<'_> {
     }
 
     fn pos(&self) -> Pos {
-        Some(line_col(self.src, self.i))
+        Some(self.positions.at(self.i))
     }
 
     fn value(&mut self) -> Node {
@@ -387,7 +435,7 @@ impl JsonSpans<'_> {
         }
         self.i += 1;
         // Let serde_json decode escapes; the slice is a valid JSON string.
-        serde_json::from_str(&self.src[start..self.i]).unwrap_or_default()
+        serde_json::from_str(&self.positions.src[start..self.i]).unwrap_or_default()
     }
 
     fn number(&mut self) -> Value {
@@ -395,7 +443,7 @@ impl JsonSpans<'_> {
         while matches!(self.peek(), b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
             self.i += 1;
         }
-        let text = &self.src[start..self.i];
+        let text = &self.positions.src[start..self.i];
         if !text.contains(['.', 'e', 'E']) {
             if let Ok(n) = text.parse::<i128>() {
                 return Value::Int(n);
@@ -408,6 +456,42 @@ impl JsonSpans<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_positions_match_line_col_at_utf8_and_line_boundaries() {
+        let text = format!(
+            "{}🦆\r\n{}\n\n{}",
+            "x".repeat(Positions::STRIDE - 1),
+            "é".repeat(Positions::STRIDE),
+            "x".repeat(Positions::STRIDE + 4),
+        );
+        for src in ["", &text[..Positions::STRIDE - 1], &text] {
+            let index = Positions::new(src);
+            for offset in (0..=src.len() + 1).rev() {
+                assert_eq!(index.at(offset), line_col(src, offset), "offset {offset}");
+            }
+        }
+    }
+
+    #[test]
+    fn long_song_arrays_keep_key_and_value_positions_in_both_formats() {
+        let label = "café 🎵".repeat(150);
+        let json = format!(r#"{{"name":"{label}", "notes":[{{"beat":2}}]}}"#);
+        let toml = format!("name = \"{label}\"\r\nnotes = [{{beat = 2}}]\r\n");
+        for (src, tree, key) in [
+            (&json, parse_json(&json).unwrap(), "\"beat\""),
+            (&toml, parse_toml(&toml).unwrap(), "beat"),
+        ] {
+            assert_eq!(
+                position_of(&tree, "notes[0].beat"),
+                Some(line_col(src, src.find(key).unwrap()))
+            );
+            assert_eq!(
+                position_of(&tree, "notes[0]"),
+                Some(line_col(src, src.rfind('{').unwrap()))
+            );
+        }
+    }
 
     #[test]
     fn json_tree_has_positions_and_decodes_escapes() {

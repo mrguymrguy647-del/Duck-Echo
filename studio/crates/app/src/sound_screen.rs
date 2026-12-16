@@ -148,10 +148,10 @@ impl StudioApp {
     /// Save As window chooses where; without, it goes to `exports` in the
     /// project folder.
     pub fn export(&mut self, rel: &str, ask: bool) {
-        let Some(root) = &self.root else {
+        if !self.ready_to_export() {
             return;
-        };
-        let to: PathBuf = if ask {
+        }
+        let to: Option<PathBuf> = if ask {
             let name = Path::new(rel)
                 .file_stem()
                 .map_or("sound".into(), |s| s.to_string_lossy().into_owned());
@@ -163,7 +163,7 @@ impl StudioApp {
                 dialog = dialog.set_directory(music);
             }
             match dialog.save_file() {
-                Some(path) => path,
+                Some(path) => Some(path),
                 None => {
                     self.say(
                         "Nothing was exported. (If no Save As window opened, use Export WAV to \
@@ -174,12 +174,20 @@ impl StudioApp {
                 }
             }
         } else {
-            editor::export_place(root, rel)
+            None
         };
-        match editor::export_wav(root, rel, &to) {
-            Ok(path) => self.say(format!("Exported {}.", path.display())),
-            Err(why) => self.warn(why),
-        }
+        let rel = rel.to_owned();
+        self.submit(
+            "Exporting WAV…",
+            move |root| {
+                let path = to.unwrap_or_else(|| editor::export_place(root, &rel));
+                editor::export_wav(root, &rel, &path)
+            },
+            |app, result| match result {
+                Ok(path) => app.say(format!("Exported {}.", path.display())),
+                Err(why) => app.warn(why),
+            },
+        );
     }
 
     /// Export the sound `rel` as [`VARIANTS`] variants for a game to pick
@@ -191,41 +199,38 @@ impl StudioApp {
             .map_or("sound".into(), |s| s.to_string_lossy().into_owned());
         let folder = format!("{}/{}", editor::EXPORTS, duck_echo_tools::file_safe(&stem));
         let args = serde_json::json!({ "file": rel, "count": VARIANTS, "folder": folder });
-        let Some(answer) = self.run_command("sound_variants", args) else {
-            return;
-        };
-        if answer["list"]["seeds_matter"] == false {
-            self.warn(format!(
-                "Exported {VARIANTS} variants to {folder}, but they are all the same: nothing \
-                 in this sound changes with the seed. Give it some variation, or write a \
-                 setting as a range, such as volume = {{ min = 0.6, max = 0.9 }}."
-            ));
-        } else {
-            let list = answer["list_file"].as_str().unwrap_or_default();
-            self.say(format!(
-                "Exported {VARIANTS} variants to {folder}. {list} lists them for a game to \
-                 pick from."
-            ));
-        }
+        self.export_command(
+            "Exporting variants…",
+            "sound_variants",
+            args,
+            move |app, answer| {
+                if answer["list"]["seeds_matter"] == false {
+                    app.warn(format!(
+                        "Exported {VARIANTS} variants to {folder}, but they are all the same: nothing \
+                         in this sound changes with the seed. Give it some variation, or write a \
+                         setting as a range, such as volume = {{ min = 0.6, max = 0.9 }}."
+                    ));
+                } else {
+                    let list = answer["list_file"].as_str().unwrap_or_default();
+                    app.say(format!(
+                        "Exported {VARIANTS} variants to {folder}. {list} lists them for a game to \
+                         pick from."
+                    ));
+                }
+            },
+        );
     }
 
     /// The editor, in the middle of the window.
     pub(crate) fn editor_screen(&mut self, ui: &mut egui::Ui) {
-        let Some(mut editor) = self.editor.take() else {
-            return;
-        };
         let now = Instant::now();
-        if let Some(root) = &self.root
-            && let Some(problem) = editor.tick(root, now)
-        {
-            self.warn(problem);
-        }
-        self.editor = Some(editor);
         self.hear_changes();
         let Some(mut editor) = self.editor.take() else {
             return;
         };
         let mut back = false;
+        let mut retry = false;
+        let finishing = self.storage.finishing() || editor.panel_pending;
         let mut play = None;
         let mut stop = false;
         let mut export = None;
@@ -257,6 +262,15 @@ impl StudioApp {
                 }
                 if editor.rendering() || editor.unsaved() {
                     ui.spinner();
+                }
+                if editor.save_failed
+                    && !self.storage_busy()
+                    && editor.conflict.is_none()
+                    && editor.works()
+                    && editor.has_local_edits()
+                    && ui.button("Retry save").clicked()
+                {
+                    retry = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.menu_button("...", |ui| {
@@ -292,7 +306,7 @@ impl StudioApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(
-                            "While you typed, the file changed (an AI assistant or another \
+                            "While you edited, the file changed (an AI assistant or another \
                              program). Your text is not saved yet.",
                         )
                         .color(theme::LOOK),
@@ -319,6 +333,11 @@ impl StudioApp {
                 }
                 ui.ctx()
                     .request_repaint_after(std::time::Duration::from_millis(200));
+            }
+            if !self.storage_busy()
+                && (editor.gone || editor.save_failed && editor.conflict.is_none())
+            {
+                editor.rescue_draft(ui);
             }
             if editor.gone {
                 ui.label(
@@ -385,6 +404,9 @@ impl StudioApp {
             .default_size(400.0)
             .min_size(300.0)
             .show(ui, |ui| {
+                if finishing {
+                    ui.disable();
+                }
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| edits = editor::sliders(ui, &editor));
@@ -392,6 +414,9 @@ impl StudioApp {
 
         let mut suggestion = None;
         egui::CentralPanel::default().show(ui, |ui| {
+            if finishing {
+                ui.disable();
+            }
             ui.label(
                 RichText::new("TEXT")
                     .small()
@@ -426,17 +451,15 @@ impl StudioApp {
         if let Some(i) = suggestion {
             editor.use_suggestion(i, now);
         }
-        let mut problems = Vec::new();
-        if let Some(root) = &self.root {
-            for edit in edits {
-                if let Err(why) = editor.apply(root, edit, now) {
-                    problems.push(why);
-                }
+        if let Some(keep) = conflict {
+            editor.resolve(keep);
+        }
+        for edit in edits {
+            if let Err(why) = editor.ui_edit(self, edit) {
+                self.warn(why);
             }
         }
-        if let Some(why) = problems.pop() {
-            self.warn(why);
-        }
+        editor.drive(self, now, retry);
         if editor.rendering() || editor.unsaved() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(30));
@@ -460,20 +483,11 @@ impl StudioApp {
         if let Some(choice) = send_choice {
             self.act_on_send(&rel, choice);
         }
-        if let (Some(keep), Some(editor), Some(root)) = (conflict, &mut self.editor, &self.root) {
-            if keep {
-                if let Err(why) = editor.keep_mine(root) {
-                    self.warn(why);
-                }
-            } else {
-                editor.use_theirs(root);
-            }
-        }
         if let Some(visit) = undo_visit {
-            self.undo_visit(&visit.revision);
+            self.request_undo_visit(&visit.revision);
         }
         if back {
-            self.close_editor();
+            self.request_home();
         }
     }
 }

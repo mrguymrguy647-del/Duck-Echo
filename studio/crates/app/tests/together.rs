@@ -10,6 +10,8 @@
 //! build it first: `cargo build -p duck-echo-mcp` in the folder above
 //! `studio/`.
 
+mod common;
+use common::wait_for_storage;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -188,6 +190,7 @@ fn note_button<'a>(
 fn undo_in_note(harness: &mut Harness<'static, StudioApp>, label: &str) {
     note_button(harness, label).click();
     harness.run_steps(3);
+    wait_for_storage(harness);
 }
 
 #[test]
@@ -254,10 +257,12 @@ fn a_person_and_an_ai_assistant_edit_the_same_sound() {
     assert_eq!(assistant.call("edit_history", json!({})), history);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert!(coin(&dir).contains("decay = 0.5"));
     assert!(!coin(&dir).contains("volume = 0.6"));
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert_eq!(coin(&dir), text);
 
     // History in the Studio lists the assistant's step.
@@ -305,6 +310,7 @@ fn a_person_and_an_ai_assistant_edit_the_same_sound() {
     // Ctrl+Z takes the outside change back too.
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert!(coin(&dir).contains("volume = 0.6"));
     drop(assistant);
     std::fs::remove_dir_all(&dir).ok();

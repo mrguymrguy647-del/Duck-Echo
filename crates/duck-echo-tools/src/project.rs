@@ -179,14 +179,21 @@ impl<'r> Project<'r> {
     /// calling any other project method, especially a write. A fresh
     /// project without a lock file returns None.
     pub fn read_lock(&self) -> Result<Option<std::fs::File>, ToolError> {
-        let writer = self.own_dir().join("writer");
+        let dir = self.own_dir();
+        let writer = dir.join("writer");
         let start = Instant::now();
         loop {
-            self.recover()?;
+            no_link(&dir)?;
             no_link(&writer)?;
             let file = match std::fs::File::open(&writer) {
                 Ok(file) => file,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if !transaction::pending(self.root)? {
+                        return Ok(None);
+                    }
+                    self.recover()?;
+                    continue;
+                }
                 Err(e) => {
                     return Err(ToolError::failed(
                         Code::Io,
@@ -194,19 +201,29 @@ impl<'r> Project<'r> {
                     ))
                 }
             };
-            match fs4::FileExt::try_lock_shared(&file) {
-                Ok(()) if !transaction::pending(self.root)? => return Ok(Some(file)),
-                Ok(()) => continue,
-                Err(fs4::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                Err(e) => {
-                    return Err(ToolError::failed(
-                        Code::Io,
-                        format!("cannot read locked project: {e}"),
-                    ))
+            // The writer file is persistent. Reuse its handle while
+            // waiting, then check for a crash under the shared lock.
+            loop {
+                match fs4::FileExt::try_lock_shared(&file) {
+                    Ok(()) => break,
+                    Err(fs4::TryLockError::WouldBlock) if start.elapsed() < LOCK_WAIT => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(e) => {
+                        return Err(ToolError::failed(
+                            Code::Io,
+                            format!("cannot read locked project: {e}"),
+                        ))
+                    }
                 }
             }
+            if !transaction::pending(self.root)? {
+                return Ok(Some(file));
+            }
+            // A busy writer normally removes its journal before we
+            // get here. Only an interrupted writer requires recovery.
+            drop(file);
+            self.recover()?;
         }
     }
 
@@ -316,11 +333,8 @@ impl<'r> Project<'r> {
     pub fn notice_outside(&self, rel: &str) -> Result<bool, ToolError> {
         let history = self.history();
         let _lock = self.lock()?;
-        let before = history.newest()?.map(|s| s.number);
         let now = read_text(&document(self.root, rel)?)?;
-        self.note_outside(&history, rel, &now)?;
-        let after = history.newest()?.map(|s| s.number);
-        Ok(after != before)
+        self.note_outside(&history, rel, &now)
     }
 
     /// Note any change made outside Duck Echo to `rel`, whose text is now
@@ -330,7 +344,7 @@ impl<'r> Project<'r> {
         history: &History,
         rel: &str,
         now: &Option<String>,
-    ) -> Result<(), ToolError> {
+    ) -> Result<bool, ToolError> {
         if let Some(known) = history.last_known(rel)? {
             if &known != now {
                 self.record_outside(
@@ -341,9 +355,10 @@ impl<'r> Project<'r> {
                         after: now.clone(),
                     },
                 )?;
+                return Ok(true);
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     fn record_outside(&self, history: &History, change: FileChange) -> Result<(), ToolError> {
@@ -435,6 +450,7 @@ impl<'r> Project<'r> {
             }
             now = again;
         }
+        drop(before);
         let history = self.history();
         for (rel, text) in reads.iter().zip(&now) {
             self.note_outside(&history, rel, text)?;
@@ -458,6 +474,7 @@ impl<'r> Project<'r> {
                 after: text,
             });
         }
+        drop(now);
         let names = edit.files.iter().map(|c| c.path.clone()).collect();
         let revision = edit.revision.clone();
         let step = history.plan_record(&mut tx, edit)?;
@@ -518,7 +535,7 @@ impl<'r> Project<'r> {
     pub fn redo(&self, by: Who) -> Result<Done, ToolError> {
         let _lock = self.lock()?;
         let history = self.history();
-        let Some(step) = history.to_redo(1)?.pop() else {
+        let Some(step) = history.to_redo(1, std::convert::identity)?.pop() else {
             return Err(ToolError::failed(
                 Code::Invalid,
                 "there is nothing to redo: nothing was undone since the last change",
@@ -545,33 +562,24 @@ impl<'r> Project<'r> {
         _by: Who,
     ) -> Result<(), ToolError> {
         history.check_branch()?;
-        let expected = |c: &FileChange| match way {
-            Direction::Undo => c.after.clone(),
-            Direction::Redo => c.before.clone(),
-        };
-        let wanted = |c: &FileChange| match way {
-            Direction::Undo => c.before.clone(),
-            Direction::Redo => c.after.clone(),
-        };
         let mut changed = Vec::new();
         for change in &step.files {
             let now = read_text(&document(self.root, &change.path)?)?;
-            if now != expected(change) {
-                changed.push((change.path.clone(), now));
+            let (expected, _) = way.texts(change);
+            if &now != expected {
+                changed.push((change, now));
             }
         }
         if !changed.is_empty() {
-            let names: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
+            let names: Vec<&str> = changed.iter().map(|(c, _)| c.path.as_str()).collect();
             if way == Direction::Undo {
-                for (rel, now) in &changed {
+                for (change, now) in changed {
                     self.record_outside(
                         history,
                         FileChange {
-                            path: rel.clone(),
-                            before: expected(
-                                step.files.iter().find(|c| &c.path == rel).expect("listed"),
-                            ),
-                            after: now.clone(),
+                            path: change.path.clone(),
+                            before: change.after.clone(),
+                            after: now,
                         },
                     )?;
                 }
@@ -595,10 +603,11 @@ impl<'r> Project<'r> {
         }
         let mut tx = Transaction::default();
         for change in &step.files {
+            let (expected, wanted) = way.texts(change);
             tx.push(
                 Target::Document(change.path.clone()),
-                expected(change),
-                wanted(change),
+                expected.clone(),
+                wanted.clone(),
             );
         }
         history.plan_move(&mut tx, step, way == Direction::Undo)?;
@@ -607,20 +616,27 @@ impl<'r> Project<'r> {
 
     /// The history, newest first, at most `limit` lines of each list.
     pub fn history_list(&self, limit: usize) -> Result<HistoryList, ToolError> {
-        let history = self.history();
         let _reader = self.read_lock()?;
-        no_link(&self.own_dir().join("history"))?;
+        self.list_locked(limit)
+    }
+
+    /// Read the displayed document and its Undo targets under one project
+    /// lock. Never pair the text of one edit with a later notification.
+    pub fn document_history(
+        &self,
+        rel: &str,
+        limit: usize,
+    ) -> Result<(Option<String>, HistoryList), ToolError> {
+        let _reader = self.read_lock()?;
+        let text = read_text(&document(self.root, rel)?)?;
+        Ok((text, self.list_locked(limit)?))
+    }
+
+    fn list_locked(&self, limit: usize) -> Result<HistoryList, ToolError> {
+        let history = self.history();
         Ok(HistoryList {
-            steps: history
-                .recent(limit)?
-                .iter()
-                .map(HistoryLine::from)
-                .collect(),
-            undone: history
-                .to_redo(limit)?
-                .iter()
-                .map(HistoryLine::from)
-                .collect(),
+            steps: history.recent(limit, |step| HistoryLine::from(&step))?,
+            undone: history.to_redo(limit, |step| HistoryLine::from(&step))?,
         })
     }
 
@@ -709,6 +725,16 @@ impl<'r> Project<'r> {
 enum Direction {
     Undo,
     Redo,
+}
+
+impl Direction {
+    /// Existing and desired text, borrowed until we build the journal.
+    fn texts(self, change: &FileChange) -> (&Option<String>, &Option<String>) {
+        match self {
+            Self::Undo => (&change.after, &change.before),
+            Self::Redo => (&change.before, &change.after),
+        }
+    }
 }
 
 /// A file in the recycle bin.

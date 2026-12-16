@@ -3,18 +3,21 @@
 //! the same ones an AI assistant uses, so each is one step of the shared
 //! Undo history.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use duck_echo_live::Sound;
-use duck_echo_tools::commands::{self, Command};
+use duck_echo_tools::commands;
 use duck_echo_tools::history::Who;
-use duck_echo_tools::project::Project;
+use duck_echo_tools::project::{HistoryList, Project};
+use duck_echo_tools::root::Root;
 use duck_echo_tools::{instruments, presets};
 use eframe::egui::{self, Color32, RichText, Sense};
 use serde_json::{Value, json};
 
 use crate::app::StudioApp;
 use crate::library::{self, CATEGORIES, GalleryItem, Kind, MyFile, Shelf};
+use crate::storage::Intent;
 use crate::theme;
 
 /// How often Home looks at the project folder again, to show files an AI
@@ -23,6 +26,166 @@ const RESCAN: Duration = Duration::from_secs(1);
 
 /// The width of a card.
 const CARD_WIDTH: f32 = 186.0;
+
+// Drawing a card needs its display data, not a copy of the whole song
+// or sound on every frame.
+struct Card {
+    rel: String,
+    name: String,
+    kind: Kind,
+    thumb: Option<library::Thumb>,
+}
+
+type Scan = Result<(HistoryList, Vec<MyFile>), duck_echo_tools::ToolError>;
+
+fn scan(root: &Root) -> Scan {
+    // A game's History can live outside the folder containing its files.
+    let project = Project::new(root);
+    let list = project.history_list(1)?;
+    let _reader = project.read_lock()?;
+    Ok((list, library::scan(root.dir())))
+}
+
+fn command(root: &Root, name: &str, args: Value) -> Result<Value, String> {
+    commands::parse(name, &args, "")
+        .and_then(|command| commands::run(&Project::new(root), command, Who::Person, None, ""))
+        .map_err(|e| {
+            e.into_report().errors.first().map_or_else(
+                || "That did not work.".to_string(),
+                |i| sentence(&i.message),
+            )
+        })
+}
+
+// Only small command arguments cross to the worker. Looking for a free
+// name can involve many disk probes, so it belongs with the edit itself.
+enum Action {
+    New(Kind),
+    Copy { source: String, name: String },
+    Duplicate(String),
+    Delete(String),
+    Rename { rel: String, name: String },
+    CheckAll,
+    Mix(PathBuf),
+}
+
+impl Action {
+    fn run(
+        &self,
+        root: &Root,
+        folder: &str,
+        revision: &mut Option<String>,
+    ) -> Result<String, String> {
+        let mut edit = |name: &str, args| {
+            let result = command(root, name, args)?;
+            *revision = result["revision"].as_str().map(str::to_owned);
+            Ok::<(), String>(())
+        };
+        match self {
+            Self::New(kind) => {
+                let (op, stem) = match kind {
+                    Kind::Sound => ("file_new_sound", "new sound"),
+                    Kind::Song => ("file_new_song", "new song"),
+                };
+                let rel = library::free_name(root.dir(), folder, stem, "toml");
+                edit(op, json!({ "file": rel }))?;
+                Ok(format!(
+                    "Made {}. Rename it with ... on its card.",
+                    stem_of(&rel)
+                ))
+            }
+            Self::Copy { source, name } => {
+                let rel = library::free_name(root.dir(), folder, name, "toml");
+                edit("file_copy_from", json!({ "from": source, "to": rel }))?;
+                Ok(format!(
+                    "Made a copy of {name}: {} is under My sounds and songs.",
+                    stem_of(&rel)
+                ))
+            }
+            Self::Duplicate(rel) => {
+                let stem = format!("{} copy", stem_of(rel));
+                let to = library::free_name(
+                    root.dir(),
+                    library::folder_of(rel),
+                    &stem,
+                    library::extension_of(rel),
+                );
+                edit("file_duplicate", json!({ "file": rel, "to": to }))?;
+                Ok(format!("Made {}.", stem_of(&to)))
+            }
+            Self::Delete(rel) => {
+                edit("file_delete", json!({ "file": rel }))?;
+                Ok(format!(
+                    "Deleted {}. Undo (Ctrl+Z) brings it back.",
+                    stem_of(rel)
+                ))
+            }
+            Self::Rename { rel, name } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("A name needs at least one letter.".into());
+                }
+                if name.contains(['/', '\\', ':']) || name.starts_with('.') {
+                    return Err(
+                        "A name cannot hold / \\ or :, or start with a dot. Letters, numbers, spaces, - \
+                         and _ are fine."
+                            .into(),
+                    );
+                }
+                let folder = library::folder_of(rel);
+                let file = format!("{name}.{}", library::extension_of(rel));
+                let to = if folder.is_empty() {
+                    file
+                } else {
+                    format!("{folder}/{file}")
+                };
+                if to != *rel {
+                    edit("file_rename", json!({ "file": rel, "to": to }))?;
+                    Ok(format!("Renamed {} to {name}.", stem_of(rel)))
+                } else {
+                    Ok("The name is unchanged.".into())
+                }
+            }
+            Self::CheckAll => {
+                let answer = command(
+                    root,
+                    "set_check",
+                    json!({ "set": ".", "out": "checks/all" }),
+                )?;
+                Ok(format!(
+                    "{} The table, the contact sheet and the loudness report are in checks/all.",
+                    sentence(answer["summary"].as_str().unwrap_or_default())
+                ))
+            }
+            Self::Mix(path) => {
+                let rel = if path.is_absolute() {
+                    path.canonicalize()
+                        .ok()
+                        .and_then(|p| p.strip_prefix(root.dir()).ok().map(|rel| rel.to_owned()))
+                        .ok_or_else(|| {
+                            format!(
+                                "Put the cue list and its sounds in your Duck Echo folder ({}) first.",
+                                root.dir().display()
+                            )
+                        })?
+                } else {
+                    path.clone()
+                };
+                let answer = command(
+                    root,
+                    "mix_check",
+                    json!({ "cues": rel.to_string_lossy().replace('\\', "/") }),
+                )?;
+                Ok(format!(
+                    "{} Listen to {}; its picture is {}.",
+                    sentence(answer["summary"].as_str().unwrap_or_default()),
+                    answer["mix_wav"].as_str().unwrap_or_default(),
+                    answer["picture_png"].as_str().unwrap_or_default(),
+                ))
+            }
+        }
+    }
+}
 
 impl StudioApp {
     /// Say something in the status line.
@@ -43,20 +206,24 @@ impl StudioApp {
         self.redo_title = None;
     }
 
-    /// Read the project folder again: the files, and the Undo and Redo
-    /// steps' titles.
+    /// Refresh synchronously for callers outside the frame loop.
     pub fn rescan(&mut self) {
+        if let Some(root) = &self.root {
+            self.show_scan(scan(root), false);
+        }
+    }
+
+    /// Polls are expendable. A long wait should never queue a second scan.
+    pub(crate) fn scan_async(&mut self) {
+        if self.root.is_some() && !self.storage.running() {
+            self.submit("Reading project...", scan, |app, result| {
+                app.show_scan(result, true)
+            });
+        }
+    }
+
+    fn show_scan(&mut self, result: Scan, background: bool) {
         self.last_scan = Some(Instant::now());
-        let Some(root) = &self.root else {
-            return;
-        };
-        // Reading History first recovers any interrupted change, using
-        // the game's own history folder when this window was opened on one.
-        let project = Project::new(root);
-        let result = project.history_list(1).and_then(|list| {
-            let _reader = project.read_lock()?;
-            Ok((list, library::scan(&self.project)))
-        });
         let (list, files) = match result {
             Ok(result) => result,
             Err(why) => {
@@ -69,9 +236,15 @@ impl StudioApp {
         self.redo_title = list.undone.first().map(|s| s.title.clone());
         self.files = files;
         if let Some(file) = self.file_to_open.take() {
-            match self.files.iter().find(|f| f.rel == file).map(|f| f.kind) {
-                Some(Kind::Song) => self.open_song(&file),
-                _ => self.open_sound(&file),
+            let song = self
+                .files
+                .iter()
+                .any(|f| f.rel == file && f.kind == Kind::Song);
+            match (background, song) {
+                (true, true) => self.open_song_async(&file),
+                (true, false) => self.open_sound_async(&file),
+                (false, true) => self.open_song(&file),
+                (false, false) => self.open_sound(&file),
             }
         }
         if self.game.is_some() {
@@ -82,28 +255,17 @@ impl StudioApp {
         self.thumbs.keep_only(&self.files);
     }
 
-    /// Run a command as the person, say what happened, and look at the
-    /// folder again. Returns the answer, or `None` (and says why) when it
-    /// was refused.
+    /// Run a command synchronously and refresh the project.
     pub fn run_command(&mut self, name: &str, args: Value) -> Option<Value> {
         let Some(root) = &self.root else {
             self.note = self.project_problem.clone();
             self.note_is_problem = true;
             return None;
         };
-        let result = commands::parse(name, &args, "").and_then(|command: Command| {
-            commands::run(&Project::new(root), command, Who::Person, None, "")
-        });
-        let answer = match result {
+        let answer = match command(root, name, args) {
             Ok(answer) => Some(answer),
-            Err(e) => {
-                let report = e.into_report();
-                self.warn(
-                    report
-                        .errors
-                        .first()
-                        .map_or("That did not work.".to_string(), |i| sentence(&i.message)),
-                );
+            Err(why) => {
+                self.warn(why);
                 None
             }
         };
@@ -111,16 +273,93 @@ impl StudioApp {
         answer
     }
 
-    /// Check every sound and song of the project together (the
-    /// `set_check` command), into `checks/all`.
-    pub fn check_all_sounds(&mut self) {
-        let args = json!({ "set": ".", "out": "checks/all" });
-        if let Some(answer) = self.run_command("set_check", args) {
-            self.say(format!(
-                "{} The table, the contact sheet and the loudness report are in checks/all.",
-                sentence(answer["summary"].as_str().unwrap_or_default())
-            ));
+    fn finish_action(&mut self, action: Action, result: Result<String, String>) -> bool {
+        match result {
+            Ok(message) => {
+                match action {
+                    Action::Rename { .. } => self.rename = None,
+                    Action::Delete(rel)
+                        if self.playing.as_deref() == Some(&format!("my:{rel}")) =>
+                    {
+                        self.stop()
+                    }
+                    _ => {}
+                }
+                self.say(message);
+                true
+            }
+            Err(why) => {
+                self.storage.intent = None;
+                self.warn(why);
+                false
+            }
         }
+    }
+
+    fn run_now(&mut self, action: Action) -> bool {
+        let Some(root) = &self.root else {
+            self.warn("Your sounds folder cannot be read.".into());
+            return false;
+        };
+        let result = action.run(root, self.sounds_folder(), &mut None);
+        let ok = self.finish_action(action, result);
+        self.rescan();
+        ok
+    }
+
+    // Keep the card the person clicked tied to its displayed file. Two
+    // pending opens could replace an editor after typing has started.
+    fn ready_for_action(&mut self) -> bool {
+        if self.storage_busy() {
+            self.warn("The project is busy. Try again when the current action finishes.".into());
+            return false;
+        }
+        true
+    }
+
+    fn open_card(&mut self, file: &Card) {
+        if self.ready_for_action() {
+            match file.kind {
+                Kind::Sound => self.open_sound_async(&file.rel),
+                Kind::Song => self.open_song_async(&file.rel),
+            }
+        }
+    }
+
+    fn run_async(&mut self, action: Action) {
+        if !self.ready_for_action() {
+            return;
+        }
+        let folder = self.sounds_folder().to_owned();
+        let label = match action {
+            Action::Mix(_) | Action::CheckAll => "Checking sounds...",
+            _ => "Saving project...",
+        };
+        self.submit(
+            label,
+            move |root| {
+                let mut revision = None;
+                let answer = action.run(root, &folder, &mut revision);
+                (action, answer, revision)
+            },
+            |app, (action, answer, revision)| {
+                let edit = !matches!(action, Action::Mix(_) | Action::CheckAll);
+                if app.finish_action(action, answer) && edit {
+                    app.bind_pending_undo(revision);
+                }
+                // A pending Undo or Redo refreshes the list after its own
+                // commit. Don't make it wait for a redundant scan.
+                app.last_scan = None;
+                if app.storage.intent.is_none() {
+                    app.scan_async();
+                }
+            },
+        );
+    }
+
+    /// Check every sound and song of the project together.
+    pub fn check_all_sounds(&mut self) {
+        self.run_now(Action::CheckAll);
     }
 
     /// Choose a cue list with the system's Open window and check its mix.
@@ -136,209 +375,59 @@ impl StudioApp {
         let Some(path) = chosen else {
             return;
         };
-        match path.canonicalize().ok().and_then(|p| {
-            p.strip_prefix(root.dir())
-                .ok()
-                .map(|r| r.to_string_lossy().replace('\\', "/"))
-        }) {
-            Some(rel) => self.check_mix(&rel),
-            None => self.warn(format!(
-                "Put the cue list and its sounds in your Duck Echo folder ({}) first.",
-                root.dir().display()
-            )),
-        }
+        self.run_async(Action::Mix(path));
     }
 
-    /// Check the mix of the cue list `rel` (the `mix_check` command): the
-    /// mix, its picture and its report go next to it.
+    /// Check a cue list and write the mix, its picture and its report.
     pub fn check_mix(&mut self, rel: &str) {
-        if let Some(answer) = self.run_command("mix_check", json!({ "cues": rel })) {
-            self.say(format!(
-                "{} Listen to {}; its picture is {}.",
-                sentence(answer["summary"].as_str().unwrap_or_default()),
-                answer["mix_wav"].as_str().unwrap_or_default(),
-                answer["picture_png"].as_str().unwrap_or_default(),
-            ));
-        }
+        self.run_now(Action::Mix(rel.into()));
     }
 
-    /// New sound or New song: a fresh file, named "new sound" (or "new
-    /// sound 2"...), to rename later.
+    /// Make a new sound or song, with a free name.
     pub fn new_file(&mut self, kind: Kind) {
-        let (command, stem) = match kind {
-            Kind::Sound => ("file_new_sound", "new sound"),
-            Kind::Song => ("file_new_song", "new song"),
-        };
-        let rel = library::free_name(&self.project, self.sounds_folder(), stem, "toml");
-        if self.run_command(command, json!({ "file": rel })).is_some() {
-            self.say(format!(
-                "Made {}. Rename it with ... on its card.",
-                stem_of(&rel)
-            ));
-        }
+        self.run_now(Action::New(kind));
     }
 
-    /// Make a copy: `source` (`preset:coin`) is copied into the project as
-    /// a file of its own, named after it.
+    /// Copy a gallery item to a project file.
     pub fn make_copy(&mut self, source: &str, name: &str) {
-        let rel = library::free_name(&self.project, self.sounds_folder(), name, "toml");
-        if self
-            .run_command("file_copy_from", json!({ "from": source, "to": rel }))
-            .is_some()
-        {
-            self.say(format!(
-                "Made a copy of {name}: {} is under My sounds and songs.",
-                stem_of(&rel)
-            ));
-        }
+        self.run_now(Action::Copy {
+            source: source.into(),
+            name: name.into(),
+        });
     }
 
     /// Duplicate one of the person's files.
     pub fn duplicate(&mut self, rel: &str) {
-        let stem = format!("{} copy", stem_of(rel));
-        let to = library::free_name(
-            &self.project,
-            library::folder_of(rel),
-            &stem,
-            library::extension_of(rel),
-        );
-        if self
-            .run_command("file_duplicate", json!({ "file": rel, "to": to }))
-            .is_some()
-        {
-            self.say(format!("Made {}.", stem_of(&to)));
-        }
+        self.run_now(Action::Duplicate(rel.into()));
     }
 
-    /// Delete one of the person's files. It goes to the recycle bin, and
-    /// Undo brings it back.
+    /// Move a file to the recycle bin.
     pub fn delete(&mut self, rel: &str) {
-        if self.playing.as_deref() == Some(&format!("my:{rel}")) {
-            self.stop();
-        }
-        if self
-            .run_command("file_delete", json!({ "file": rel }))
-            .is_some()
-        {
-            self.say(format!(
-                "Deleted {}. Undo (Ctrl+Z) brings it back.",
-                stem_of(rel)
-            ));
-        }
+        self.run_now(Action::Delete(rel.into()));
     }
 
-    /// Give one of the person's files a new name (its `name` field
-    /// follows). Returns false, saying why, when the name cannot be used.
+    /// Rename a file and its internal name.
     pub fn rename_to(&mut self, rel: &str, new_name: &str) -> bool {
-        let new_name = new_name.trim();
-        if new_name.is_empty() {
-            self.warn("A name needs at least one letter.".into());
-            return false;
-        }
-        if new_name.contains(['/', '\\', ':']) || new_name.starts_with('.') {
-            self.warn(
-                "A name cannot hold / \\ or :, or start with a dot. Letters, numbers, spaces, - \
-                 and _ are fine."
-                    .into(),
-            );
-            return false;
-        }
-        let folder = library::folder_of(rel);
-        let file = format!("{new_name}.{}", library::extension_of(rel));
-        let to = if folder.is_empty() {
-            file
-        } else {
-            format!("{folder}/{file}")
-        };
-        if to == rel {
-            return true;
-        }
-        if self
-            .run_command("file_rename", json!({ "file": rel, "to": to }))
-            .is_some()
-        {
-            self.say(format!("Renamed {} to {new_name}.", stem_of(rel)));
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Stop before changing project history if the sound could not be
-    /// saved or Undo took back a typing mistake.
-    fn editor_before_undo(&mut self) -> bool {
-        match (&mut self.editor, &self.root) {
-            (Some(editor), Some(root)) => {
-                let stop = editor.before_undo(root, Instant::now());
-                if stop && editor.has_local_edits() {
-                    self.warn("Finish your unsaved edits before using Undo or Redo.".into());
-                } else if stop {
-                    self.say("Took back the typing.".into());
-                }
-                stop
-            }
-            _ => false,
-        }
-    }
-
-    /// After Undo or Redo: the open sound shows the file as it is now.
-    fn editor_after_undo(&mut self) {
-        if let (Some(editor), Some(root)) = (&mut self.editor, &self.root) {
-            editor.reload(root);
-        }
-        self.song_after_edit();
+        self.run_now(Action::Rename {
+            rel: rel.into(),
+            name: new_name.into(),
+        })
     }
 
     /// Undo the newest step, whoever made it.
     pub fn undo(&mut self) {
-        if self.editor_before_undo() {
-            return;
-        }
-        let done = self.run_command("edit_undo", json!({}));
-        self.editor_after_undo();
-        if let Some(done) = done {
-            self.say(sentence(done["done"].as_str().unwrap_or("Undone")));
-        }
-    }
-
-    /// The Undo beside a change is only for that change. Global Undo's
-    /// editor_before_undo would save or discard the person's typing.
-    pub(crate) fn undo_visit(&mut self, revision: &str) {
-        if self.editor.as_ref().is_some_and(|e| e.has_local_edits()) {
-            self.warn("Nothing was undone. Finish your edits, then review History.".into());
-            return;
-        }
-        if let Some(done) = self.run_command("edit_undo", json!({"expected_revision": revision})) {
-            self.editor_after_undo();
-            self.say(sentence(done["done"].as_str().unwrap_or("Undone")));
-        } else if let Some(root) = &self.root
-            && let Ok(list) = Project::new(root).history_list(50)
-        {
-            // The newer step may be in another file, so a check of the
-            // open file alone would leave the History panel out of date.
-            if let Some(editor) = &mut self.editor {
-                editor.history = list.steps;
-            } else if let Some(view) = &mut self.song_view {
-                view.history = list.steps;
-            }
-        }
+        self.request(Intent::Undo(None));
     }
 
     /// Redo the step undone last.
     pub fn redo(&mut self) {
-        if self.editor_before_undo() {
-            return;
-        }
-        let done = self.run_command("edit_redo", json!({}));
-        self.editor_after_undo();
-        if let Some(done) = done {
-            self.say(sentence(done["done"].as_str().unwrap_or("Redone")));
-        }
+        self.request(Intent::Redo);
     }
 
     /// Play a gallery item (`preset:coin`, `instrument:piano`,
     /// `example:four_bars`) or one of the person's files (`my:coin.toml`).
     pub fn play(&mut self, key: &str) {
+        self.loading_song = None;
         let result = self.start_playing(key);
         match result {
             Ok(()) => {
@@ -349,6 +438,45 @@ impl StudioApp {
                 self.playing = None;
                 self.warn(why);
             }
+        }
+    }
+
+    // Reading a song can also read every custom instrument it references.
+    // Stop or another Play cancels the delayed start.
+    fn play_card(&mut self, file: &Card, key: &str) {
+        if file.kind == Kind::Sound {
+            self.play(key);
+            return;
+        }
+        if !self.ready_for_action() {
+            return;
+        }
+        let rel = file.rel.clone();
+        let name = key.to_owned();
+        if self.submit(
+            "Loading song…",
+            move |root| {
+                let _reader = Project::new(root).read_lock().map_err(|e| e.to_string())?;
+                let path = root.read("file", &rel).map_err(|e| e.to_string())?;
+                let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+                library::load_song(root, library::folder_of(&rel), &text)
+            },
+            move |app, result| {
+                if app.loading_song.take().as_ref() != Some(&name) || app.storage.finishing() {
+                    return;
+                }
+                match result
+                    .and_then(|(song, arrangement)| app.speakers.play_song(song, arrangement))
+                {
+                    Ok(()) => {
+                        app.playing = Some(name);
+                        app.note = None;
+                    }
+                    Err(why) => app.warn(why),
+                }
+            },
+        ) {
+            self.loading_song = Some(key.to_owned());
         }
     }
 
@@ -464,19 +592,16 @@ impl StudioApp {
 
     /// Home, in the middle of the window.
     pub(crate) fn home(&mut self, ui: &mut egui::Ui) {
-        if self.last_scan.is_none_or(|t| t.elapsed() >= RESCAN) {
-            self.rescan();
-        }
         self.thumbs.poll();
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui.add(theme::primary_button("New sound")).clicked() {
-                        self.new_file(Kind::Sound);
+                        self.run_async(Action::New(Kind::Sound));
                     }
                     if ui.add(theme::primary_button("New song")).clicked() {
-                        self.new_file(Kind::Song);
+                        self.run_async(Action::New(Kind::Song));
                     }
                     let mut check_sounds = false;
                     let mut check_mix = false;
@@ -506,7 +631,7 @@ impl StudioApp {
                         }
                     });
                     if check_sounds {
-                        self.check_all_sounds();
+                        self.run_async(Action::CheckAll);
                     }
                     if check_mix {
                         self.choose_and_check_mix();
@@ -528,6 +653,9 @@ impl StudioApp {
             });
         if self.rename.is_some() {
             self.rename_dialog(ui.ctx());
+        } else if self.last_scan.is_none_or(|t| t.elapsed() >= RESCAN) {
+            // Prioritize clicks from this frame over periodic refreshes.
+            self.scan_async();
         }
     }
 
@@ -538,12 +666,21 @@ impl StudioApp {
                 .size(17.0)
                 .color(theme::NIGHT_INDIGO_TEXT),
         );
-        let shown: Vec<MyFile> = self
+        let shown: Vec<Card> = self
             .files
             .iter()
             .filter(|f| library::matches(&self.search, &[&f.name, &f.rel]))
-            .cloned()
+            .map(|file| Card {
+                rel: file.rel.clone(),
+                name: file.name.clone(),
+                kind: file.kind,
+                thumb: self.thumbs.get(&self.project, file).cloned(),
+            })
             .collect();
+        if self.last_scan.is_none() && self.storage.running() && self.files.is_empty() {
+            ui.label("Looking for sounds and songs...");
+            return;
+        }
         if self.files.is_empty() {
             ui.label(
                 RichText::new(
@@ -567,11 +704,10 @@ impl StudioApp {
         }
     }
 
-    fn my_card(&mut self, ui: &mut egui::Ui, file: &MyFile) {
+    fn my_card(&mut self, ui: &mut egui::Ui, file: &Card) {
         let key = format!("my:{}", file.rel);
-        let playing = self.playing.as_deref() == Some(key.as_str());
-        let project = self.project.clone();
-        let thumb = self.thumbs.get(&project, file).cloned();
+        let playing = self.playing.as_deref() == Some(key.as_str())
+            || self.loading_song.as_deref() == Some(key.as_str());
         // The whole card is clickable; its buttons, drawn on top, keep
         // their own clicks.
         let card = ui
@@ -579,7 +715,7 @@ impl StudioApp {
                 // Words on the card are not selectable, so a click on the
                 // name opens the card rather than selecting the name.
                 ui.style_mut().interaction.selectable_labels = false;
-                self.my_card_inside(ui, file, &key, playing, thumb.as_ref())
+                self.my_card_inside(ui, file, &key, playing)
             })
             .response;
         let card = card.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -588,21 +724,12 @@ impl StudioApp {
             Kind::Song => card.on_hover_text("Click to open it in the song timeline"),
         };
         if card.clicked() {
-            match file.kind {
-                Kind::Sound => self.open_sound(&file.rel),
-                Kind::Song => self.open_song(&file.rel),
-            }
+            self.open_card(file);
         }
     }
 
-    fn my_card_inside(
-        &mut self,
-        ui: &mut egui::Ui,
-        file: &MyFile,
-        key: &str,
-        playing: bool,
-        thumb: Option<&library::Thumb>,
-    ) {
+    fn my_card_inside(&mut self, ui: &mut egui::Ui, file: &Card, key: &str, playing: bool) {
+        let thumb = file.thumb.as_ref();
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(CARD_WIDTH);
             ui.push_id(&file.rel, |ui| {
@@ -636,12 +763,12 @@ impl StudioApp {
                                 self.stop();
                             }
                         } else if ui.button("Play").clicked() {
-                            self.play(key);
+                            self.play_card(file, key);
                         }
                         ui.menu_button("...", |ui| {
                             if file.kind == Kind::Sound {
                                 if ui.button("Open").clicked() {
-                                    self.open_sound(&file.rel);
+                                    self.open_card(file);
                                     ui.close();
                                 }
                                 if ui.button("Export WAV...").clicked() {
@@ -654,15 +781,17 @@ impl StudioApp {
                                 }
                             }
                             if ui.button("Rename...").clicked() {
-                                self.rename = Some((file.rel.clone(), file.name.clone()));
+                                if self.ready_for_action() {
+                                    self.rename = Some((file.rel.clone(), file.name.clone()));
+                                }
                                 ui.close();
                             }
                             if ui.button("Duplicate").clicked() {
-                                self.duplicate(&file.rel);
+                                self.run_async(Action::Duplicate(file.rel.clone()));
                                 ui.close();
                             }
                             if ui.button("Delete").clicked() {
-                                self.delete(&file.rel);
+                                self.run_async(Action::Delete(file.rel.clone()));
                                 ui.close();
                             }
                         });
@@ -758,7 +887,10 @@ impl StudioApp {
                             self.play(source);
                         }
                         if ui.button("Make a copy").clicked() {
-                            self.make_copy(source, &item.name);
+                            self.run_async(Action::Copy {
+                                source: source.clone(),
+                                name: item.name.clone(),
+                            });
                         }
                     });
                 });
@@ -772,6 +904,9 @@ impl StudioApp {
         };
         let mut answer: Option<bool> = None;
         egui::Modal::new(egui::Id::unique("rename")).show(ctx, |ui| {
+            if self.storage.running() {
+                ui.disable();
+            }
             ui.set_width(360.0);
             ui.heading(format!("Rename {}", stem_of(&rel)));
             ui.add_space(6.0);
@@ -797,10 +932,9 @@ impl StudioApp {
         });
         match answer {
             Some(true) => {
-                if !self.rename_to(&rel, &name) {
-                    // Keep the window open, with the note saying why.
-                    self.rename = Some((rel, name));
-                }
+                // Leave the window and typed name intact until confirmed.
+                self.rename = Some((rel.clone(), name.clone()));
+                self.run_async(Action::Rename { rel, name });
             }
             Some(false) => {}
             None => self.rename = Some((rel, name)),

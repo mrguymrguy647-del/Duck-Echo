@@ -26,7 +26,7 @@
 //! picture and the summary line agents read.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
 use duck_echo_audio::AudioBuffer;
@@ -43,6 +43,8 @@ use serde_json::{Value, json};
 
 use crate::controls::{self, Edit};
 use crate::together::read;
+
+mod background;
 
 /// While a slider is dragged, the file is saved at most this often.
 pub const SAVE_EVERY: Duration = Duration::from_millis(200);
@@ -67,6 +69,7 @@ struct Drag {
     saved: Option<Value>,
     /// Throttle failed attempts too. Release or Home can retry the same value.
     attempted: Option<(Value, Instant)>,
+    released: bool,
 }
 
 /// A finished render of the sound, from the background thread.
@@ -91,26 +94,26 @@ pub struct Heard {
 
 /// The background thread that renders each change.
 struct Preview {
-    jobs: Sender<(u64, Recipe)>,
-    done: Receiver<Result<Heard, String>>,
+    jobs: SyncSender<(u64, Recipe)>,
+    done: Receiver<(u64, Result<Heard, String>)>,
+    waiting: Option<(u64, Recipe)>,
+    in_flight: bool,
     asked: u64,
     answered: u64,
 }
 
 impl Preview {
     fn new() -> Preview {
-        let (jobs, inbox) = mpsc::channel::<(u64, Recipe)>();
-        let (outbox, done) = mpsc::channel();
+        let (jobs, inbox) = mpsc::sync_channel::<(u64, Recipe)>(1);
+        let (outbox, done) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("sound editor renders".into())
             .spawn(move || {
-                while let Ok(mut job) = inbox.recv() {
-                    // Only the newest change matters: a drag asks for many.
-                    while let Ok(newer) = inbox.try_recv() {
-                        job = newer;
-                    }
-                    let (generation, recipe) = job;
-                    if outbox.send(hear(generation, &recipe)).is_err() {
+                while let Ok((generation, recipe)) = inbox.recv() {
+                    if outbox
+                        .send((generation, hear(generation, &recipe)))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -119,28 +122,34 @@ impl Preview {
         Preview {
             jobs,
             done,
+            waiting: None,
+            in_flight: false,
             asked: 0,
             answered: 0,
         }
     }
 
+    // One render or uncollected reply, plus the newest requested recipe.
     fn ask(&mut self, recipe: Recipe) {
         self.asked += 1;
-        let _ = self.jobs.send((self.asked, recipe));
+        self.waiting = Some((self.asked, recipe));
+        self.dispatch();
     }
 
-    /// The newest render that has arrived, if any.
-    fn poll(&mut self) -> Option<Result<Heard, String>> {
-        let mut newest = None;
-        while let Ok(heard) = self.done.try_recv() {
-            if let Ok(h) = &heard {
-                self.answered = h.generation;
-            } else {
-                self.answered = self.asked;
-            }
-            newest = Some(heard);
+    fn dispatch(&mut self) {
+        if !self.in_flight
+            && let Some(job) = self.waiting.take()
+        {
+            self.in_flight = self.jobs.try_send(job).is_ok();
         }
-        newest
+    }
+
+    fn poll(&mut self) -> Option<Result<Heard, String>> {
+        let (generation, heard) = self.done.try_recv().ok()?;
+        self.answered = generation;
+        self.in_flight = false;
+        self.dispatch();
+        Some(heard)
     }
 
     fn busy(&self) -> bool {
@@ -203,6 +212,9 @@ pub struct Editor {
     /// How many times the editor has saved the file (for the tests: a
     /// drag must not save more than about 5 times a second).
     pub saves: u64,
+    pub(crate) save_failed: bool,
+    confirm_discard: bool,
+    pub(crate) panel_pending: bool,
     /// Play repeats the sound.
     pub looping: bool,
     /// The History panel is open.
@@ -239,7 +251,10 @@ pub struct Editor {
 impl Editor {
     /// Open the sound `rel` of the project.
     pub fn open(root: &Root, rel: &str) -> Result<Editor, String> {
-        let text = read(root, rel)?;
+        let (text, list) = Project::new(root)
+            .document_history(rel, 50)
+            .map_err(|e| e.to_string())?;
+        let text = text.ok_or_else(|| format!("{rel} cannot be read."))?;
         let mut editor = Editor {
             rel: rel.to_string(),
             format: Format::from_path(Path::new(rel)),
@@ -251,9 +266,12 @@ impl Editor {
             drag: None,
             strokes: 0,
             saves: 0,
+            save_failed: false,
+            confirm_discard: false,
+            panel_pending: false,
             looping: false,
             history_open: false,
-            history: Vec::new(),
+            history: list.steps,
             preview: Preview::new(),
             heard: None,
             render_problem: None,
@@ -264,12 +282,12 @@ impl Editor {
             play_when_ready: None,
             recipe: None,
             live: Live::default(),
-            watch: crate::together::Watch::new(root),
+            watch: crate::together::Watch::default(),
             visit: None,
             conflict: None,
         };
         editor.check_text(true);
-        editor.read_history(root);
+        editor.watch = crate::together::Watch::from_steps(&editor.history);
         Ok(editor)
     }
 
@@ -335,6 +353,7 @@ impl Editor {
         // The text includes any slider value whose save failed. A later
         // retry of that slider alone must not replace the new typing.
         self.drag = None;
+        self.confirm_discard = false;
         self.typed_at = Some(now);
         self.check_text(true);
     }
@@ -471,21 +490,7 @@ impl Editor {
         {
             self.save_typing(root)?;
         }
-        if self.drag.is_none() {
-            self.strokes += 1;
-            self.drag = Some(Drag {
-                stroke: new_stroke(self.strokes),
-                path: path.to_string(),
-                value: value.clone(),
-                saved: None,
-                attempted: None,
-            });
-        }
-        if let Some(d) = &mut self.drag {
-            d.value = value.clone();
-        }
-        // The text shows the new value at once, and the sound follows.
-        self.show_value(path, value)?;
+        self.move_slider(path, value)?;
         let due = self
             .drag
             .as_ref()
@@ -495,6 +500,25 @@ impl Editor {
             self.save_drag(root, now)?;
         }
         Ok(())
+    }
+
+    fn move_slider(&mut self, path: &str, value: Value) -> Result<(), String> {
+        if self.drag.is_none() {
+            self.strokes += 1;
+            self.drag = Some(Drag {
+                stroke: new_stroke(self.strokes),
+                path: path.to_string(),
+                value: value.clone(),
+                saved: None,
+                attempted: None,
+                released: false,
+            });
+        }
+        if let Some(d) = &mut self.drag {
+            d.value = value.clone();
+        }
+        // The text shows the new value at once, and the sound follows.
+        self.show_value(path, value)
     }
 
     /// The slider was let go: save its last value (if it is not saved
@@ -541,7 +565,6 @@ impl Editor {
 
     /// Do what the person did in the panel.
     pub fn apply(&mut self, root: &Root, edit: Edit, now: Instant) -> Result<(), String> {
-        let file = self.rel.clone();
         let command = match edit {
             Edit::Set {
                 path,
@@ -557,6 +580,20 @@ impl Editor {
                 return self.release(root, now);
             }
             Edit::Release => return self.release(root, now),
+            other => self.panel_command(other),
+        };
+        self.release(root, now)?;
+        self.save_typing(root)?;
+        self.run(root, command.0, command.1, None)?;
+        self.adopt_file(root);
+        self.read_history(root);
+        Ok(())
+    }
+
+    fn panel_command(&self, edit: Edit) -> (&'static str, Value) {
+        let file = &self.rel;
+        match edit {
+            Edit::Set { .. } | Edit::Release => unreachable!("slider handled separately"),
             Edit::Remove { path } => ("sound_remove", json!({"file": file, "path": path})),
             Edit::AddLayer => ("sound_add_layer", json!({"file": file})),
             Edit::RemoveLayer(index) => {
@@ -576,13 +613,7 @@ impl Editor {
                 }
                 ("sound_remove_effect", args)
             }
-        };
-        self.release(root, now)?;
-        self.save_typing(root)?;
-        self.run(root, command.0, command.1, None)?;
-        self.adopt_file(root);
-        self.read_history(root);
-        Ok(())
+        }
     }
 
     /// Read the file again now (after an Undo or Redo, say).

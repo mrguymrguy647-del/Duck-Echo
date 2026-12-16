@@ -6,9 +6,9 @@
 //! and analysis an agent's `analyze` uses: each card's picture is the
 //! sound's level over time (`energy_over_time`), 20 bars from start to end.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 use duck_echo_core::{DocumentKind, Format, document_kind};
 use duck_echo_tools::measure::{Options, measure_document};
@@ -174,26 +174,32 @@ fn first_line(report: &str) -> String {
         .collect()
 }
 
+// Count queued, rendering and completed but uncollected pictures together.
+// Home asks again on the next frame while the worker is busy.
+const THUMB_LIMIT: usize = 8;
+
 /// The cards' pictures, made on a background thread and kept by file name
 /// and text, so a file is rendered again only when its text changes.
 pub struct Thumbs {
-    done: BTreeMap<(String, String), Thumb>,
-    asked: BTreeSet<(String, String)>,
-    todo: Sender<(PathBuf, String, String)>,
-    results: Receiver<((String, String), Thumb)>,
+    done: BTreeMap<String, (String, Thumb)>,
+    // Only one job per path. A rescan can discard its text but leaves
+    // the slot occupied until the obsolete reply has been collected.
+    asked: BTreeMap<String, Option<String>>,
+    todo: SyncSender<(PathBuf, String)>,
+    results: Receiver<(String, Thumb)>,
 }
 
 impl Thumbs {
     /// Start the thread that makes the pictures.
     pub fn new() -> Thumbs {
-        let (todo, jobs) = channel::<(PathBuf, String, String)>();
-        let (send, results) = channel();
+        let (todo, jobs) = sync_channel::<(PathBuf, String)>(THUMB_LIMIT);
+        let (send, results) = sync_channel(THUMB_LIMIT);
         std::thread::Builder::new()
             .name("duck-echo-thumbnails".into())
             .spawn(move || {
-                while let Ok((project, rel, text)) = jobs.recv() {
+                while let Ok((project, rel)) = jobs.recv() {
                     let thumb = make_thumb(&project, &rel);
-                    if send.send(((rel, text), thumb)).is_err() {
+                    if send.send((rel, thumb)).is_err() {
                         break;
                     }
                 }
@@ -201,7 +207,7 @@ impl Thumbs {
             .expect("start the thumbnail thread");
         Thumbs {
             done: BTreeMap::new(),
-            asked: BTreeSet::new(),
+            asked: BTreeMap::new(),
             todo,
             results,
         }
@@ -209,21 +215,30 @@ impl Thumbs {
 
     /// Take in finished pictures.
     pub fn poll(&mut self) {
-        while let Ok((key, thumb)) = self.results.try_recv() {
-            self.asked.remove(&key);
-            self.done.insert(key, thumb);
+        while let Ok((rel, thumb)) = self.results.try_recv() {
+            if let Some(Some(text)) = self.asked.remove(&rel) {
+                self.done.insert(rel, (text, thumb));
+            }
         }
     }
 
     /// The picture of `file`, if it is made; asks for it if not.
     pub fn get(&mut self, project: &Path, file: &MyFile) -> Option<&Thumb> {
-        let key = (file.rel.clone(), file.text.clone());
-        if !self.done.contains_key(&key) && self.asked.insert(key.clone()) {
-            let _ = self
-                .todo
-                .send((project.to_path_buf(), file.rel.clone(), file.text.clone()));
+        if let Some((text, thumb)) = self.done.get(&file.rel)
+            && text == &file.text
+        {
+            return Some(thumb);
         }
-        self.done.get(&key)
+        if self.asked.len() < THUMB_LIMIT
+            && !self.asked.contains_key(&file.rel)
+            && self
+                .todo
+                .try_send((project.to_path_buf(), file.rel.clone()))
+                .is_ok()
+        {
+            self.asked.insert(file.rel.clone(), Some(file.text.clone()));
+        }
+        None
     }
 
     /// True while pictures are being made.
@@ -233,11 +248,17 @@ impl Thumbs {
 
     /// Forget pictures of files that are gone or changed.
     pub fn keep_only(&mut self, files: &[MyFile]) {
-        let keys: BTreeSet<(String, String)> = files
+        let current: BTreeMap<_, _> = files
             .iter()
-            .map(|f| (f.rel.clone(), f.text.clone()))
+            .map(|f| (f.rel.as_str(), f.text.as_str()))
             .collect();
-        self.done.retain(|key, _| keys.contains(key));
+        self.done
+            .retain(|rel, (text, _)| current.get(rel.as_str()).copied() == Some(text.as_str()));
+        for (rel, text) in &mut self.asked {
+            if current.get(rel.as_str()).copied() != text.as_deref() {
+                *text = None;
+            }
+        }
     }
 }
 
@@ -427,6 +448,56 @@ mod tests {
         let broken = make_thumb(&dir, "broken.toml");
         assert!(broken.problem.is_some(), "{broken:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn thumbnail_jobs_are_bounded_and_a_rescan_discards_stale_replies() {
+        fn finish(thumbs: &mut Thumbs) {
+            let start = std::time::Instant::now();
+            while thumbs.busy() {
+                assert!(start.elapsed() < std::time::Duration::from_secs(10));
+                thumbs.poll();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+
+        let dir = folder("thumb-queue");
+        for i in 0..=THUMB_LIMIT {
+            std::fs::write(
+                dir.join(format!("{i}.toml")),
+                presets::get("coin").unwrap().source,
+            )
+            .unwrap();
+        }
+        let mut files = scan(&dir);
+        assert_eq!(files.len(), THUMB_LIMIT + 1);
+        let mut thumbs = Thumbs::new();
+        for file in &files {
+            assert!(thumbs.get(&dir, file).is_none());
+            assert!(thumbs.get(&dir, file).is_none());
+        }
+        assert_eq!(thumbs.asked.len(), THUMB_LIMIT);
+        assert!(!thumbs.asked.contains_key(&files[THUMB_LIMIT].rel));
+
+        files[0].text.push_str("\n# changed\n");
+        std::fs::write(dir.join(&files[0].rel), &files[0].text).unwrap();
+        thumbs.keep_only(&files);
+        assert_eq!(thumbs.asked.len(), THUMB_LIMIT);
+        finish(&mut thumbs);
+        assert_eq!(thumbs.done.len(), THUMB_LIMIT - 1);
+        assert!(!thumbs.done.contains_key(&files[0].rel));
+
+        assert!(thumbs.get(&dir, &files[0]).is_none());
+        assert!(thumbs.get(&dir, &files[THUMB_LIMIT]).is_none());
+        finish(&mut thumbs);
+        thumbs.keep_only(&files);
+        for file in &files {
+            assert_eq!(thumbs.get(&dir, file).unwrap().length, "0.31 s");
+        }
+        assert!(!thumbs.busy());
+        thumbs.keep_only(&files[1..]);
+        assert_eq!(thumbs.done.len(), THUMB_LIMIT);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

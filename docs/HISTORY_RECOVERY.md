@@ -11,7 +11,10 @@ still needs a decision from the person or agent who requested it.
 
 1. Stop other writers, including sync software. Preserve any unsaved
    text in another location. Studio keeps the current editor in memory
-   during a recovery pause. Closing the process loses unsaved memory.
+   during a recovery pause. **Copy unsaved text** puts the draft on the
+   clipboard. Paste it into a separate file and verify the copy before
+   choosing **Discard draft** or terminating the application. A process
+   kill loses unsaved memory.
 2. Keep a copy of the **entire project and its storage directory**.
    Normally this is `.duck-echo` under the project. For a Duck Forge
    game opened from Studio it can be in Studio's settings under
@@ -32,6 +35,25 @@ Avoid older writers while a journal may be pending. This protocol covers
 shared project edits. It cannot bring back a draft that never reached
 disk or recover an export. For the commit point and durability limits,
 see [the architecture](ARCHITECTURE.md#commands-and-the-shared-undo-history).
+
+### During a delayed save
+
+The status bar shows the operation still in progress. Check History
+after it finishes. Studio defers Home, Undo and normal close until the
+latest valid draft is saved. If a save fails, inspect the message and
+use **Retry save** after fixing the cause. When two versions conflict,
+copy the draft before choosing which version to keep. A missing file
+can mean that someone renamed or deleted it. Check History first.
+
+Task 3 can recover Task 2 journals. Use matching Task 3 builds for every
+writer before editing. A Task 2 reader cannot recover a version 2 journal.
+During recovery the current build can remove only complete temporary
+writes it can tie to that journal. Other temporary files can remain,
+including a partial write or an older stage. Keep uncertain files with
+your backup. Never run a wildcard cleanup inside a project.
+
+For delayed saves, large projects and restart checks, see
+[Performance verification](PERFORMANCE.md).
 
 ## Windows 11 checks
 

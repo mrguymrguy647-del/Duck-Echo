@@ -10,6 +10,7 @@
 
 use std::path::Path;
 
+use duck_echo_tools::{commands, history::Who, project::Project};
 use eframe::egui;
 use serde_json::json;
 
@@ -112,17 +113,65 @@ impl StudioApp {
         }
     }
 
+    // A rejected autosave can leave a valid draft even after its timer
+    // stopped. Never silently render the older version still on disk.
+    pub(crate) fn ready_to_export(&mut self) -> bool {
+        if self.storage_busy()
+            || self.project_problem.is_some()
+            || self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.has_local_edits() || e.gone)
+            || self.song_view.as_ref().is_some_and(|v| {
+                v.gone || v.note_drag.is_some() || v.clip_drag.is_some() || v.volume_drag.is_some()
+            })
+        {
+            self.warn("Finish saving your changes before exporting or sending to a game.".into());
+            return false;
+        }
+        true
+    }
+
+    /// Run a shared export command on the storage worker. Only the
+    /// successful reply updates the UI and any remembered destination.
+    pub(crate) fn export_command(
+        &mut self,
+        label: &'static str,
+        name: &'static str,
+        args: serde_json::Value,
+        success: impl FnOnce(&mut Self, serde_json::Value) + Send + 'static,
+    ) {
+        if !self.ready_to_export() {
+            return;
+        }
+        self.submit(
+            label,
+            move |root| {
+                commands::parse(name, &args, "")
+                    .and_then(|cmd| commands::run(&Project::new(root), cmd, Who::Person, None, ""))
+            },
+            move |app, result| match result {
+                Ok(answer) => success(app, answer),
+                Err(e) => app.warn(e.to_string()),
+            },
+        );
+    }
+
     /// Send `rel` into `game` (the `game_send` command), say what
     /// happened, and remember the game for this file.
     pub fn send_to_game(&mut self, rel: &str, game: &str) {
-        let Some(answer) = self.run_command("game_send", json!({ "file": rel, "game": game }))
-        else {
-            return;
-        };
         let key = self.last_game_key(rel);
-        self.settings.last_game.insert(key, game.to_string());
-        self.settings.save();
-        self.say(answer["summary"].as_str().unwrap_or("Sent.").to_string());
+        let game = game.to_string();
+        self.export_command(
+            "Sending to game…",
+            "game_send",
+            json!({ "file": rel, "game": game }),
+            move |app, answer| {
+                app.settings.last_game.insert(key, game);
+                app.settings.save();
+                app.say(answer["summary"].as_str().unwrap_or("Sent.").to_string());
+            },
+        );
     }
 
     /// Choose the Duck Forge folder with the system's folder window.

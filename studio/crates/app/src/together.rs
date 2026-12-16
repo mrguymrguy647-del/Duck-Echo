@@ -19,7 +19,7 @@
 use std::time::{Duration, Instant};
 
 use duck_echo_tools::history::Who;
-use duck_echo_tools::project::{HistoryLine, Project};
+use duck_echo_tools::project::{HistoryLine, HistoryList, Project};
 use duck_echo_tools::root::Root;
 use eframe::egui::{self, RichText};
 
@@ -40,6 +40,42 @@ fn read_file(root: &Root, rel: &str) -> Result<String, String> {
         .read("file", rel)
         .map_err(|e| e.into_report().to_string())?;
     std::fs::read_to_string(&path).map_err(|e| format!("{rel} cannot be read: {e}"))
+}
+
+/// Background reads for both editors. Periodic polls pass the displayed
+/// text so unchanged documents need no History read.
+pub(crate) struct Snapshot {
+    pub(crate) disk: Option<String>,
+    pub(crate) history: HistoryList,
+}
+
+impl Snapshot {
+    pub(crate) fn load(
+        root: &Root,
+        rel: &str,
+        previous: Option<&str>,
+    ) -> Result<Option<Self>, String> {
+        let project = Project::new(root);
+        if let Some(old) = previous {
+            let exists = {
+                let _reader = project.read_lock().map_err(|e| e.to_string())?;
+                let path = root.write("file", rel).map_err(|e| e.to_string())?;
+                match std::fs::read_to_string(path) {
+                    Ok(text) if text == old => return Ok(None),
+                    Ok(_) => true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(e) => return Err(format!("Cannot read {rel}: {e}")),
+                }
+            };
+            if exists {
+                project.notice_outside(rel).map_err(|e| e.to_string())?;
+            }
+        }
+        let (disk, history) = project
+            .document_history(rel, 50)
+            .map_err(|e| e.to_string())?;
+        Ok(Some(Self { disk, history }))
+    }
 }
 
 /// A change someone else made to the open file.
@@ -78,8 +114,17 @@ impl Watch {
             .history_list(SEEN)
             .map(|l| l.steps)
             .unwrap_or_default();
+        Self::from_steps(&steps)
+    }
+
+    /// Reuse the same history snapshot for the panel and its notifications.
+    pub(crate) fn from_steps(steps: &[HistoryLine]) -> Watch {
         Watch {
-            seen: steps.into_iter().map(|s| s.revision).collect(),
+            seen: steps
+                .iter()
+                .take(SEEN)
+                .map(|s| s.revision.clone())
+                .collect(),
             recovery_problem: None,
         }
     }
@@ -107,12 +152,26 @@ impl Watch {
         let project = Project::new(root);
         let _ = project.notice_outside(rel);
         let steps = project.history_list(SEEN).ok()?.steps;
+        self.visit(&steps, rel, now)
+    }
+
+    pub(crate) fn visit(
+        &mut self,
+        steps: &[HistoryLine],
+        rel: &str,
+        now: Instant,
+    ) -> Option<Visit> {
         let theirs: Vec<&HistoryLine> = steps
             .iter()
+            .take(SEEN)
             .filter(|s| !self.seen.contains(&s.revision))
             .filter(|s| s.by != Who::Person && s.files.iter().any(|f| f == rel))
             .collect();
-        self.seen = steps.iter().map(|s| s.revision.clone()).collect();
+        self.seen = steps
+            .iter()
+            .take(SEEN)
+            .map(|s| s.revision.clone())
+            .collect();
         let newest = theirs.first()?;
         let more = theirs.len() - 1;
         let what = match newest.by {

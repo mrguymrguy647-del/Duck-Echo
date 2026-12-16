@@ -17,6 +17,8 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+mod stage;
+
 #[cfg(test)]
 use crate::recovery_tests::fault as checkpoint;
 
@@ -26,7 +28,7 @@ fn checkpoint(_: &str, _: usize) -> Result<(), ToolError> {
     Ok(())
 }
 
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const PENDING: &str = "pending.json";
 const DIAGNOSTIC: &str = ".duck-echo/pending.json";
 
@@ -53,11 +55,12 @@ pub(crate) fn read_text(path: &Path) -> Result<Option<String>, ToolError> {
 
 /// Metadata paths must not be redirected into a different project or
 /// user file. Check broken links too, including a dangling journal link.
-pub(crate) fn no_link(path: &Path) -> Result<(), ToolError> {
+/// Return whether the entry exists so an absent file needs no second probe.
+pub(crate) fn no_link(path: &Path) -> Result<bool, ToolError> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_symlink() => Err(problem(Code::Invalid, "a storage path is a symbolic link")),
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
         Err(e) => Err(problem(Code::Io, e)),
     }
 }
@@ -105,11 +108,13 @@ impl Target {
         }
     }
 
-    fn path(&self, root: &Root) -> Result<PathBuf, ToolError> {
+    /// Resolve afresh at each check. Metadata link checks also tell us
+    /// if the file is already absent. Always read document contents.
+    fn resolve(&self, root: &Root) -> Result<(PathBuf, bool), ToolError> {
         let dir = root.own_dir();
         let history = dir.join("history");
         let file = match self {
-            Self::Document(name) => return document(root, name),
+            Self::Document(name) => return Ok((document(root, name)?, true)),
             Self::Active(n) if *n > 0 => history.join(format!("{n:06}.json")),
             Self::Undone(n) if *n > 0 => {
                 no_link(&history)?;
@@ -121,8 +126,18 @@ impl Target {
             _ => return Err(problem(Code::Invalid, "invalid storage target")),
         };
         no_link(file.parent().expect("metadata folder"))?;
-        no_link(&file)?;
-        Ok(file)
+        let exists = no_link(&file)?;
+        Ok((file, exists))
+    }
+
+    fn path(&self, root: &Root) -> Result<PathBuf, ToolError> {
+        self.resolve(root).map(|(path, _)| path)
+    }
+
+    fn read(&self, root: &Root) -> Result<(PathBuf, Option<String>), ToolError> {
+        let (path, needs_read) = self.resolve(root)?;
+        let text = if needs_read { read_text(&path)? } else { None };
+        Ok((path, text))
     }
 }
 
@@ -141,12 +156,20 @@ struct Change {
 #[serde(deny_unknown_fields)]
 struct Journal {
     version: u8,
+    /// A fresh identity even for a repeated Undo of identical step bytes.
+    /// Task 2 journals have no nonce and cannot identify abandoned stages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nonce: Option<[u8; 16]>,
     sha256: String,
     changes: Vec<Change>,
 }
 
-fn digest(changes: &[Change]) -> String {
-    sha256_hex(&serde_json::to_vec(changes).expect("journal entries serialize"))
+fn digest(nonce: Option<[u8; 16]>, changes: &[Change]) -> String {
+    let bytes = match nonce {
+        None => serde_json::to_vec(changes),
+        Some(id) => serde_json::to_vec(&(id, changes)),
+    };
+    sha256_hex(&bytes.expect("journal entries serialize"))
 }
 
 #[derive(Default)]
@@ -169,9 +192,13 @@ impl Transaction {
         if self.changes.is_empty() {
             return Ok(());
         }
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce)
+            .map_err(|e| problem(Code::Io, format!("cannot identify transaction: {e}")))?;
         let journal = Journal {
             version: VERSION,
-            sha256: digest(&self.changes),
+            nonce: Some(nonce),
+            sha256: digest(Some(nonce), &self.changes),
             changes: self.changes,
         };
         journal.validate(root, false)?;
@@ -190,18 +217,21 @@ impl Transaction {
         let result = (|| {
             sync_parent(&path)?;
             checkpoint("prepared", 0)?;
+            let mut parents = Parents::default();
             for (i, change) in journal.changes.iter().enumerate() {
                 checkpoint("before_write", i)?;
-                change
-                    .replace(root, &change.before, &change.after)
+                let target = change
+                    .replace(root, &change.before, &change.after, journal.stage(i, false))
                     .map_err(|e| e.at(&change.target.label()))?;
+                parents.add(target);
                 checkpoint("after_write", i)?;
             }
+            parents.flush(false)?;
             checkpoint("before_commit", 0)?;
             journal.finish(root, &bytes, false)
         })();
         if let Err(error) = result {
-            rollback(root, &journal, &bytes)?;
+            rollback(root, &journal, &bytes, false)?;
             return Err(error);
         }
         checkpoint("after_commit", 0)?;
@@ -211,9 +241,9 @@ impl Transaction {
 }
 
 impl Change {
-    fn check(&self, root: &Root, expected: &Option<String>) -> Result<(), ToolError> {
-        let path = self.target.path(root)?;
-        if &read_text(&path)? != expected {
+    fn check(&self, root: &Root, expected: &Option<String>) -> Result<PathBuf, ToolError> {
+        let (path, current) = self.target.read(root)?;
+        if &current != expected {
             return Err(ToolError::failed(
                 Code::Conflict,
                 format!(
@@ -222,7 +252,7 @@ impl Change {
                 ),
             ));
         }
-        Ok(())
+        Ok(path)
     }
 
     fn replace(
@@ -230,27 +260,33 @@ impl Change {
         root: &Root,
         from: &Option<String>,
         to: &Option<String>,
-    ) -> Result<(), ToolError> {
-        let path = self.target.path(root)?;
-        let check = || self.check(root, from);
+        stage: Option<stage::Stage<'_>>,
+    ) -> Result<PathBuf, ToolError> {
         if let Some(text) = to {
+            let path = self.target.path(root)?;
+            let check = || self.check(root, from).map(|_| ());
             if from.is_none() {
                 ensure_dir(path.parent().expect("project folder"))?;
             }
-            save::write_checked(&path, text.as_bytes(), check)?;
+            if let Some(stage) = stage {
+                stage.write(&path, text.as_bytes(), check)?;
+            } else {
+                save::write_checked(&path, text.as_bytes(), check)?;
+            }
+            Ok(path)
         } else {
-            check()?;
+            let path = self.check(root, from)?;
             fs::remove_file(&path).map_err(io)?;
+            Ok(path)
         }
-        sync_parent(&path)
     }
 }
 
 impl Journal {
     /// Examine every path and every state before starting any rollback.
     /// An outside edit can never serve as input to a repair.
-    fn validate(&self, root: &Root, recovering: bool) -> Result<(), ToolError> {
-        let mut paths = HashSet::new();
+    fn validate(&self, root: &Root, recovering: bool) -> Result<HashSet<PathBuf>, ToolError> {
+        let mut paths = HashSet::with_capacity(self.changes.len());
         if !self
             .changes
             .iter()
@@ -259,11 +295,10 @@ impl Journal {
             return Err(problem(Code::Invalid, "missing history change"));
         }
         for c in &self.changes {
-            let path = c.target.path(root)?;
-            if c.before == c.after || !paths.insert(path.clone()) {
+            let (path, current) = c.target.read(root)?;
+            if c.before == c.after || !paths.insert(path) {
                 return Err(problem(Code::Invalid, "duplicate or empty journal change"));
             }
-            let current = read_text(&path)?;
             if current != c.before && !(recovering && current == c.after) {
                 return Err(ToolError::failed(
                     Code::Conflict,
@@ -274,7 +309,7 @@ impl Journal {
                 ));
             }
         }
-        Ok(())
+        Ok(paths)
     }
 
     fn finish(&self, root: &Root, bytes: &[u8], rolling_back: bool) -> Result<(), ToolError> {
@@ -304,6 +339,52 @@ pub(crate) fn ensure_dir(dir: &Path) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// Until the journal is removed, every replacement can be rolled back.
+/// A single directory sync covers all preceding entries in that folder.
+/// File flushes before rename and the journal's own barriers are unchanged.
+#[derive(Default)]
+struct Parents {
+    #[cfg(unix)]
+    dirs: std::collections::BTreeSet<PathBuf>,
+}
+
+impl Parents {
+    fn add(&mut self, path: PathBuf) {
+        #[cfg(unix)]
+        {
+            let mut dir = path;
+            dir.pop();
+            self.dirs.insert(dir);
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+    }
+
+    fn flush(self, rolling_back: bool) -> Result<(), ToolError> {
+        #[cfg(unix)]
+        for (i, dir) in self.dirs.iter().enumerate() {
+            checkpoint(
+                if rolling_back {
+                    "restore_sync"
+                } else {
+                    "write_sync"
+                },
+                i,
+            )?;
+            match fs::File::open(dir) {
+                Ok(file) => file.sync_all().map_err(io)?,
+                // A creation interrupted before it began might not even
+                // have a parent. Final verification still checks absence.
+                Err(e) if rolling_back && e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(io(e)),
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = rolling_back;
+        Ok(())
+    }
+}
+
 // sync_all on the temporary files precedes rename on every platform.
 // Unix also supports syncing the directory that records the replacement.
 fn sync_parent(path: &Path) -> Result<(), ToolError> {
@@ -316,31 +397,34 @@ fn sync_parent(path: &Path) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn rollback(root: &Root, journal: &Journal, bytes: &[u8]) -> Result<(), ToolError> {
+fn rollback(
+    root: &Root,
+    journal: &Journal,
+    bytes: &[u8],
+    interrupted: bool,
+) -> Result<(), ToolError> {
     let path = root.own_dir().join(PENDING);
     let restore = || {
         if fs::read(&path).map_err(io)? != bytes {
             return Err(problem(Code::Conflict, "the pending journal changed"));
         }
-        journal.validate(root, true)?;
-        for (i, change) in journal.changes.iter().enumerate().rev() {
-            let target = change.target.path(root)?;
-            let current = read_text(&target)?;
-            if current != change.before {
-                change.replace(root, &change.after, &change.before)?;
-                checkpoint("after_restore", i)?;
-            } else if target
-                .parent()
-                .expect("project folder")
-                .try_exists()
-                .map_err(io)?
-            {
-                // A prior repair could have stopped between restoring the
-                // old bytes and syncing the directory entry. A creation
-                // that never started can have no parent directory yet.
-                sync_parent(&target)?;
-            }
+        let targets = journal.validate(root, true)?;
+        if interrupted && journal.nonce.is_some() {
+            journal.clean_stages(root, &targets);
         }
+        drop(targets);
+        let mut parents = Parents::default();
+        for (i, change) in journal.changes.iter().enumerate().rev() {
+            let (target, current) = change.target.read(root)?;
+            if current != change.before {
+                change.replace(root, &change.after, &change.before, journal.stage(i, true))?;
+                checkpoint("after_restore", i)?;
+            }
+            // Include already restored files. A previous recovery could
+            // have stopped before flushing their directory entries.
+            parents.add(target);
+        }
+        parents.flush(true)?;
         journal.finish(root, bytes, true)?;
         sync_parent(&path)
     };
@@ -366,11 +450,15 @@ pub(crate) fn recover_locked(root: &Root) -> Result<(), ToolError> {
             format!("incomplete or damaged journal ({e})"),
         )
     })?;
-    if journal.version != VERSION || digest(&journal.changes) != journal.sha256 {
+    if !matches!(
+        (journal.version, journal.nonce),
+        (1, None) | (VERSION, Some(_))
+    ) || digest(journal.nonce, &journal.changes) != journal.sha256
+    {
         return Err(problem(
             Code::Invalid,
             "unsupported journal version or checksum mismatch",
         ));
     }
-    rollback(root, &journal, &bytes)
+    rollback(root, &journal, &bytes, true)
 }

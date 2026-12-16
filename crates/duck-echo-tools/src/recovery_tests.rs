@@ -188,8 +188,40 @@ fn boundaries(mut check: impl FnMut(&str, &str, usize)) {
             check(operation, "before_write", i);
             check(operation, "after_write", i);
         }
+        // One barrier per changed directory (documents, history,
+        // undone, and the recycle bin when deleting).
+        #[cfg(unix)]
+        for i in 0..if operation == "delete" { 4 } else { 3 } {
+            check(operation, "write_sync", i);
+        }
         check(operation, "before_commit", 0);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupted_directory_sync_is_retried_even_after_all_bytes_are_restored() {
+    let case = Case::new("branch");
+    case.crash("branch", "before_commit", 0);
+    case.crash("recover", "restore_sync", 1);
+    check_pair(&case.dir, "base");
+    assert!(case.dir.join(PENDING).is_file());
+
+    // A subsequent sync failure must keep the journal too, even though
+    // this retry starts with every target in its exact original state.
+    FAULT.set(Some(Fault {
+        point: "restore_sync".into(),
+        index: 2,
+        crash: false,
+    }));
+    let error = Project::new(&case.root())
+        .recover()
+        .unwrap_err()
+        .into_report();
+    assert!(FAULT.take().is_none());
+    assert_eq!(error.errors[0].code, Code::Io);
+    assert!(case.dir.join(PENDING).is_file());
+    case.check_original();
 }
 
 #[test]
@@ -464,21 +496,7 @@ fn recovery_refuses_damaged_paths_and_missing_fields_even_with_a_new_checksum() 
             "empty" => writes.clear(),
             _ => unreachable!(),
         }
-        // Re-hash using the struct field order in the published journal.
-        // Change serializes target, before and after in that order.
-        let list = value["changes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| {
-                format!(
-                    r#"{{"target":{},"before":{},"after":{}}}"#,
-                    c["target"], c["before"], c["after"]
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        value["sha256"] = crate::asset::sha256_hex(format!("[{list}]").as_bytes()).into();
+        value["sha256"] = journal_digest(&value).into();
         fs::write(&path, value.to_string()).unwrap();
         let issue = Project::new(&root)
             .recover()
@@ -530,4 +548,123 @@ fn missing_history_text_cannot_authorize_deletion() {
     }
     fs::write(file, original).unwrap();
     case.check_original();
+}
+
+// Compute this independently of the production serializer for both versions.
+fn journal_digest(value: &serde_json::Value) -> String {
+    // Re-hash using the struct field order in the published journal.
+    // Change serializes target, before and after in that order.
+    let list = value["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            format!(
+                r#"{{"target":{},"before":{},"after":{}}}"#,
+                c["target"], c["before"], c["after"]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let payload = match value.get("nonce") {
+        Some(id) => format!("[{id},[{list}]]"),
+        None => format!("[{list}]"),
+    };
+    crate::asset::sha256_hex(payload.as_bytes())
+}
+
+fn stage_in(dir: &Path, target: &str) -> PathBuf {
+    let prefix = format!(".{target}.");
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&prefix)
+        })
+        .expect("the child stopped after staging the replacement")
+}
+
+#[test]
+fn a_second_crash_cleans_only_the_two_identified_stages() {
+    let case = Case::new("branch");
+    case.crash("branch", "staged", 1);
+    let first = stage_in(&case.dir, "b.txt");
+    assert_eq!(fs::read(&first).unwrap(), b"new B");
+    let name = first.file_name().unwrap().to_str().unwrap();
+    let unrelated = [
+        case.dir.join("notes.tmp"),
+        case.dir.join(".b.txt.123.5.tmp"),
+        case.dir.join(name.replacen(".b.txt.", ".other.txt.", 1)),
+        case.dir.join(name.replacen(".w1.", ".w0.", 1)),
+        case.dir.join(".duck-echo/history").join(name),
+    ];
+    for file in &unrelated {
+        fs::copy(&first, file).unwrap();
+    }
+    case.crash("recover", "restore_staged", 0);
+    assert!(!first.exists());
+    let second = stage_in(&case.dir, "a.txt");
+    assert_eq!(fs::read(&second).unwrap(), b"base A");
+    case.check_original();
+    assert!(!second.exists());
+    for file in unrelated {
+        assert_eq!(fs::read(file).unwrap(), b"new B");
+    }
+}
+
+#[test]
+fn recovery_leaves_changed_partial_or_busy_staging_files_alone() {
+    for bytes in [b"other".as_slice(), b"ne", b"new B"] {
+        let case = Case::new("branch");
+        case.crash("branch", "staged", 1);
+        let stage = stage_in(&case.dir, "b.txt");
+        fs::write(&stage, bytes).unwrap();
+        let held = (bytes == b"new B").then(|| {
+            let file = fs::File::open(&stage).unwrap();
+            fs4::FileExt::try_lock(&file).unwrap();
+            file
+        });
+        case.check_original();
+        drop(held);
+        assert_eq!(fs::read(&stage).unwrap(), bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_never_follows_a_redirected_stage() {
+    let case = Case::new("branch");
+    case.crash("branch", "staged", 1);
+    let stage = stage_in(&case.dir, "b.txt");
+    let other = case.dir.join("other.txt");
+    fs::rename(&stage, &other).unwrap();
+    std::os::unix::fs::symlink(&other, &stage).unwrap();
+    case.check_original();
+    assert!(stage.is_symlink());
+    assert_eq!(fs::read(&other).unwrap(), b"new B");
+}
+
+#[test]
+fn a_damaged_nonce_blocks_cleanup_and_a_v1_journal_recovers_without_it() {
+    let case = Case::new("branch");
+    case.crash("branch", "staged", 1);
+    let stage = stage_in(&case.dir, "b.txt");
+    let path = case.dir.join(PENDING);
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(value["version"], 2);
+    assert_eq!(value["sha256"], journal_digest(&value));
+    value["nonce"][0] = (value["nonce"][0].as_u64().unwrap() ^ 1).into();
+    fs::write(&path, value.to_string()).unwrap();
+    assert!(Project::new(&case.root()).recover().is_err());
+    assert_eq!(fs::read(&stage).unwrap(), b"new B");
+    assert_eq!(fs::read(case.dir.join("a.txt")).unwrap(), b"new A");
+    value["version"] = 1.into();
+    value.as_object_mut().unwrap().remove("nonce");
+    value["sha256"] = journal_digest(&value).into();
+    fs::write(path, value.to_string()).unwrap();
+    case.check_original();
+    assert_eq!(fs::read(stage).unwrap(), b"new B");
 }

@@ -605,6 +605,55 @@ fn even_a_legacy_whole_text_save_cannot_write_over_a_change_during_lock_wait() {
 }
 
 #[test]
+fn a_queued_edit_cannot_remove_a_different_note_after_a_lock_wait() {
+    let dir = project_folder("note-guard");
+    let own = dir.join(".duck-echo");
+    std::fs::create_dir_all(&own).unwrap();
+    let marker = own.join("lock");
+    std::fs::write(&marker, "").unwrap();
+    let file = dir.join("song.toml");
+    let original = duck_echo_tools::examples::get("four_bars").unwrap().source;
+    let newer = original.replace("note = \"E5\"", "note = \"F5\"");
+    assert_ne!(newer, original);
+    std::fs::write(&file, original).unwrap();
+    let root = Root::new(&dir).unwrap();
+    let project = Project::new(&root);
+    let edit = command(
+        "song_remove_note",
+        json!({"file": "song.toml", "track": "lead", "index": 0}),
+    );
+    let remove =
+        |expected: &str| commands::run_document_edit(&project, edit.clone(), Who::Person, expected);
+    let error = std::thread::scope(|scope| {
+        let task = scope.spawn(|| remove(original));
+        // The writer file is created after planning, before the old
+        // marker can be acquired. Change the note during that wait.
+        let start = std::time::Instant::now();
+        while !own.join("writer").exists() && !task.is_finished() {
+            assert!(start.elapsed().as_secs() < 8);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::fs::write(&file, &newer).unwrap();
+        std::fs::remove_file(marker).unwrap();
+        task.join().unwrap().unwrap_err()
+    });
+    assert_eq!(
+        error.into_report().errors[0].code,
+        duck_echo_core::Code::Conflict
+    );
+    assert!(remove(original).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+    assert!(project.history_list(1).unwrap().steps.is_empty());
+    remove(&newer).unwrap();
+    assert_ne!(std::fs::read_to_string(&file).unwrap(), newer);
+    let undo = command("edit_undo", json!({}));
+    assert!(commands::run_document_edit(&project, undo, Who::Person, &newer).is_err());
+    project.undo(Who::Person).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_matching_guard_still_checks_for_outside_changes() {
     let dir = project_folder("guard-outside");
     let root = Root::new(&dir).unwrap();
@@ -680,4 +729,71 @@ fn old_undo_and_redo_files_without_revisions_work_after_reopening() {
     undo(&project, Who::Agent, second);
     assert_eq!(snapshot(&dir)["coin.toml"], coin);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn delayed_slider_merges_independent_changes_but_refuses_a_replaced_field_or_index() {
+    let dir = project_folder("pending-slider");
+    let root = Root::new(&dir).unwrap();
+    let project = Project::new(&root);
+    let file = "coin.toml";
+    run(
+        &project,
+        Who::Agent,
+        "file_copy_from",
+        json!({"from":"preset:coin","to":file}),
+    );
+    let slider = |old: &str| {
+        commands::run_slider(
+            &project,
+            command(
+                "sound_set",
+                json!({"file":file,"path":"layers[0].volume","value":0.71}),
+            ),
+            Who::Person,
+            9,
+            old,
+        )
+    };
+    let original = snapshot(&dir);
+    run(
+        &project,
+        Who::Agent,
+        "sound_set",
+        json!({"file":file,"path":"layers[0].pitch.start","value":"C6"}),
+    );
+    let saved = slider(&original[file]).unwrap();
+    let (text, history) = project.document_history(file, 2).unwrap();
+    let text = text.unwrap();
+    assert!(text.contains("C6") && text.contains("0.71"));
+    assert_eq!(history.steps[0].revision, revision(&saved));
+
+    run(
+        &project,
+        Who::Agent,
+        "sound_set",
+        json!({"file":file,"path":"layers[0].volume","value":0.5}),
+    );
+    let changed = project.document_history(file, 10).unwrap();
+    assert!(slider(&text).is_err());
+    assert_eq!(project.document_history(file, 10).unwrap(), changed);
+    run(
+        &project,
+        Who::Agent,
+        "sound_add_layer",
+        json!({"file":file,"layer":{"source":"noise","volume":0.5},"at":0}),
+    );
+    let inserted = project.document_history(file, 10).unwrap();
+    assert!(slider(changed.0.as_ref().unwrap()).is_err());
+    assert_eq!(project.document_history(file, 10).unwrap(), inserted);
+    run(
+        &project,
+        Who::Agent,
+        "sound_move_layer",
+        json!({"file":file,"from":0,"to":1}),
+    );
+    let reordered = project.document_history(file, 10).unwrap();
+    assert!(slider(inserted.0.as_ref().unwrap()).is_err());
+    assert_eq!(project.document_history(file, 10).unwrap(), reordered);
+    std::fs::remove_dir_all(dir).unwrap();
 }

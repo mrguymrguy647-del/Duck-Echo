@@ -1,6 +1,8 @@
 //! Phase 3, step 4: Send to game in the Studio, the Duck Forge folder in
 //! Settings, and `DuckEchoStudio --open FILE` (docs/phase3-design.md).
 
+mod common;
+use common::wait_for_storage;
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
@@ -80,6 +82,7 @@ fn send_with_menu(harness: &mut Harness<'static, StudioApp>, item: &str) {
     harness.run_steps(3);
     harness.get_by_label(item).click();
     harness.run_steps(3);
+    wait_for_storage(harness);
 }
 
 #[test]
@@ -114,6 +117,7 @@ fn open_waits_for_recovery_in_the_games_history_folder() {
     std::fs::remove_file(&pending).unwrap();
     harness.get_by_label("Retry recovery").click();
     harness.run_steps(3);
+    wait_for_storage(&mut harness);
     assert!(harness.state().project_problem.is_none());
     assert_eq!(harness.state().files.len(), 1);
     assert_eq!(

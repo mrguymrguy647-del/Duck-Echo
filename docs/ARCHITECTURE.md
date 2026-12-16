@@ -655,14 +655,23 @@ including the alternative folder used for Duck Forge.
    and history trimming in memory. Check the old bytes, including absent
    destinations. Refuse an Undo or Redo across mismatched stack numbers.
 2. Flush and atomically publish `pending.json` before changing any
-   target. Version 1 stores a list of typed targets and their exact
-   `before` and `after` UTF-8 contents. Only explicit JSON null means
-   absence. SHA-256 covers the compact serialized change list. The
-   checksum detects damage and provides no authentication.
+   target. Both versions store typed targets and exact `before` and
+   `after` UTF-8 contents. Only explicit JSON null means absence. Version
+   2 uses a fresh 16-byte OS nonce per transaction. SHA-256 covers the
+   compact JSON pair `[nonce, changes]`. Version 1 remains readable with
+   its original checksum of `changes` alone. Checksums detect damage but
+   do not authenticate the writer. Committed history files are unchanged.
 3. Recheck each old value immediately before replacing or removing it.
    After all updates, verify every new value and the journal itself.
-   **Unlinking the journal commits the edit.** Unix also syncs parent
-   directories. An error syncing the final unlink reports that the edit
+   **Unlinking the journal commits the edit.** Each staged file is
+   still synced before installation. On Unix the journal publication and
+   newly created directories retain their own barriers. Between publication
+   and commit, sync each modified parent directory once after its last
+   update. One directory sync covers all the preceding Redo removals in
+   that directory. Repair includes parents of already restored files in
+   case an earlier attempt stopped before its sync. Windows keeps the
+   file flushes and rename protocol. There is no portable directory sync
+   there. An error syncing the final unlink reports that the edit
    committed with uncertain durability. Check History before retrying.
 4. On a pre-commit failure, or when opening with a pending journal,
    validate the entire record and every target before undoing any work.
@@ -670,6 +679,21 @@ including the alternative folder used for Duck Forge.
    reverse order, skipping files already restored. Verify the old state
    and remove the journal last. The same procedure can run again after
    any interruption, including halfway through the repair.
+
+**Interrupted temporary writes** (`transaction/stage.rs`). Only when
+reopening a validated pending version 2 record with exclusive ownership
+of the project does recovery look for stranded stages. Each replacement
+uses an exclusive-create filename bound to the journal digest, process
+ID, change index and direction (write or restore). For a candidate in a
+target directory, reconstruct the full name including the 128-bit digest
+prefix, exclude the journal's target paths and check a regular file,
+an available exclusive file lock, exact length and every byte. Unix
+also checks the single link and device/inode identity. Unknown, partial,
+unreadable or altered stages stay put. This best-effort cleanup never
+sweeps old projects or guesses ownership of version 1 files, unpublished
+journals or exports. Like the commit protocol it assumes cooperating
+processes. Someone deliberately replacing a file between its last check
+and unlink can race portable path operations.
 
 A single writer needs at most one pending record. This avoids a database,
 a migration, a separate progress file and copying untouched history.
@@ -714,6 +738,49 @@ song (`example:NAME`, the files of `examples/songs` compiled into the tools
 crate by `examples.rs`), or a file in the project, so the Studio's **Make a
 copy** is one command and one Undo step for every kind of starting point,
 and agents can copy an example song the same way.
+
+**Interactive storage** (`studio/crates/app/src/storage.rs`). Each Studio
+window has one ordered worker. It accepts at most four jobs including
+completed but uncollected replies. The GUI owns the editors and audio
+player. It submits immutable inputs and a project binding, polls replies
+without waiting, and requests another frame while busy. Replies check
+both the project directory and its history location. A full queue
+rejects work visibly. Periodic scans wait until idle. An unchanged
+document poll skips History. For a changed document, the worker re-reads
+its text and History together under `Project::document_history` after
+checking for outside edits. Consequently a delayed writer can still
+delay the read without blocking a Studio frame.
+
+Home scans, project commands, document opens, interactive saves, History,
+song loading, exports and game sends run on that worker. Programmatic
+synchronous helpers remain available outside the frame loop. The status
+bar shows queued work and unsaved drafts separately from committed History.
+There is one deferred navigation or history request per window. Home,
+normal close and Undo wait for the final valid draft. A failed save
+cancels the deferred action. A Ctrl+Z requested during a save takes that
+save's returned revision, including the last slider flush. Missing
+revisions cancel it. Idle Ctrl+Z remains global and notification Undo
+always retains its original revision. A direct host exit drains already
+submitted jobs. A process kill can lose anything still in memory.
+
+Structural edits use `commands::run_document_edit` to check the exact
+source on both the initial plan and any retry. A slider uses
+`commands::run_slider` to merge independent fields but reject a changed
+target, changed array length or ambiguous index movement. Array elements
+have no permanent identities. Review a conflicting document before
+overriding it. The editor holds one active stroke, replaces its desired
+value in memory during a save, and submits the last value on release.
+An intervening history step separates strokes so a person's Undo never
+jumps over an agent's edit. A drag back to the original value can remove
+its own step. The preview renderer and song checker each retain only
+one running request and the newest waiting input. Home allows up to
+eight outstanding thumbnail requests.
+
+**Large songs** (`duck-echo-core/src/tree.rs`). TOML source positions
+use a temporary index of line and column every 256 bytes, avoiding a
+scan from byte zero for every key and value. The index observes UTF-8
+boundaries. Only parser bookkeeping changes. Song timing, synthesis and
+the real-time callback are independent of the index and storage queue.
 
 **The sound editor runs commands too.** A slider runs `sound_set`, typing
 runs `file_set_text` (0.6 s after the last key, and only when the text

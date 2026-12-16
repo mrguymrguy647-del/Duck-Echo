@@ -22,6 +22,7 @@ use crate::transaction::{no_link, Target, Transaction};
 use crate::ToolError;
 use duck_echo_core::Code;
 use serde::{Deserialize, Serialize};
+use std::convert::identity;
 use std::path::{Path, PathBuf};
 
 /// Most steps kept. Older ones are deleted when a new one is added.
@@ -200,16 +201,21 @@ impl History {
 
     /// Every step that can be undone, newest first.
     pub fn steps(&self) -> Result<Vec<Step>, ToolError> {
-        self.recent(usize::MAX)
+        self.recent(usize::MAX, identity)
     }
 
-    /// Only load (and fingerprint for old projects) the steps requested.
-    pub(crate) fn recent(&self, limit: usize) -> Result<Vec<Step>, ToolError> {
+    /// Convert each step as it is read. A History panel only needs the
+    /// titles and identities, so it can release each song's text at once.
+    pub(crate) fn recent<T>(
+        &self,
+        limit: usize,
+        convert: impl Fn(Step) -> T,
+    ) -> Result<Vec<T>, ToolError> {
         Self::numbers_in(&self.dir)?
             .into_iter()
             .rev()
             .take(limit)
-            .map(|n| Self::read_step(&self.dir, n))
+            .map(|n| Self::read_step(&self.dir, n).map(&convert))
             .collect()
     }
 
@@ -217,22 +223,26 @@ impl History {
     /// Undo takes the newest step first, so the one undone last has the
     /// lowest number: Redo goes up from there.
     pub fn undone(&self) -> Result<Vec<Step>, ToolError> {
-        self.to_redo(usize::MAX)
+        self.to_redo(usize::MAX, identity)
     }
 
     /// At most `limit` steps, starting with the next Redo.
-    pub(crate) fn to_redo(&self, limit: usize) -> Result<Vec<Step>, ToolError> {
+    pub(crate) fn to_redo<T>(
+        &self,
+        limit: usize,
+        convert: impl Fn(Step) -> T,
+    ) -> Result<Vec<T>, ToolError> {
         let dir = self.undone_dir();
         Self::numbers_in(&dir)?
             .into_iter()
             .take(limit)
-            .map(|n| Self::read_step(&dir, n))
+            .map(|n| Self::read_step(&dir, n).map(&convert))
             .collect()
     }
 
     /// The newest step, if there is one.
     pub fn newest(&self) -> Result<Option<Step>, ToolError> {
-        Ok(self.recent(1)?.pop())
+        Ok(self.recent(1, identity)?.pop())
     }
 
     /// The text of `path` after the newest step that changed it: what
@@ -240,8 +250,8 @@ impl History {
     pub fn last_known(&self, path: &str) -> Result<Option<Option<String>>, ToolError> {
         for n in Self::numbers_in(&self.dir)?.into_iter().rev() {
             let step = Self::read_step(&self.dir, n)?;
-            if let Some(change) = step.files.iter().find(|c| c.path == path) {
-                return Ok(Some(change.after.clone()));
+            if let Some(change) = step.files.into_iter().find(|c| c.path == path) {
+                return Ok(Some(change.after));
             }
         }
         Ok(None)

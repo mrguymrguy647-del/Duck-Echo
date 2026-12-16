@@ -43,6 +43,7 @@ use duck_echo_core::{load::did_you_mean, Code, Issue};
 use std::path::{Component, Path, PathBuf};
 
 /// The root directory, canonical.
+#[derive(Clone)]
 pub struct Root {
     dir: PathBuf,
     /// The Duck Forge folder `game_send` may write into (only into its

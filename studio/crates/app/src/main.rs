@@ -89,10 +89,7 @@ fn main() -> eframe::Result {
             ctx.set_theme(theme::from_name(settings.theme.as_deref()));
             theme::apply_brand(ctx);
             let app_menu = AppMenu::detect(&settings);
-            let app = match opening {
-                Some(o) => StudioApp::opening(settings, app_menu, o),
-                None => StudioApp::new(settings, app_menu),
-            };
+            let app = StudioApp::launch(settings, app_menu, opening);
             Ok(Box::new(app.checking_for_updates()))
         }),
     )

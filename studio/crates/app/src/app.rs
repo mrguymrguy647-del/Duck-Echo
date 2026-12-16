@@ -83,6 +83,7 @@ impl AppMenu {
 
 /// The app.
 pub struct StudioApp {
+    pub(crate) storage: crate::storage::Storage,
     /// The settings, saved whenever they change.
     pub settings: Settings,
     /// Where the person's sounds and songs go.
@@ -96,6 +97,7 @@ pub struct StudioApp {
     /// What plays now, if anything: `preset:coin`, `instrument:piano`,
     /// `example:four_bars`, or one of the person's files, `my:coin.toml`.
     pub playing: Option<String>,
+    pub(crate) loading_song: Option<String>,
     /// The project folder's path rules (`None` if it cannot be read).
     pub root: Option<Root>,
     /// The person's sounds and songs, as last read.
@@ -155,7 +157,7 @@ impl StudioApp {
     /// The app with these settings and app-menu state. Makes the project
     /// folder if it is not there.
     pub fn new(settings: Settings, app_menu: AppMenu) -> StudioApp {
-        StudioApp::start(settings, app_menu, None)
+        StudioApp::start(settings, app_menu, None, false)
     }
 
     /// The app opened on one file (`DuckEchoStudio --open FILE`): its game
@@ -166,7 +168,16 @@ impl StudioApp {
         app_menu: AppMenu,
         opening: crate::opening::Opening,
     ) -> StudioApp {
-        StudioApp::start(settings, app_menu, Some(opening))
+        StudioApp::start(settings, app_menu, Some(opening), false)
+    }
+
+    /// The real window starts painting while recovery and the initial scan run.
+    pub fn launch(
+        settings: Settings,
+        app_menu: AppMenu,
+        opening: Option<crate::opening::Opening>,
+    ) -> Self {
+        Self::start(settings, app_menu, opening, true)
     }
 
     /// The app, on the person's project folder or on what `--open` names.
@@ -174,6 +185,7 @@ impl StudioApp {
         settings: Settings,
         app_menu: AppMenu,
         opening: Option<crate::opening::Opening>,
+        background: bool,
     ) -> StudioApp {
         let watch_ear = settings.file.is_some();
         let project = match &opening {
@@ -208,12 +220,14 @@ impl StudioApp {
             }
         };
         let mut app = StudioApp {
+            storage: crate::storage::Storage::new(),
             settings,
             project,
             project_problem,
             file_to_open,
             speakers: Speakers::default(),
             playing: None,
+            loading_song: None,
             root,
             files: Vec::new(),
             thumbs: Thumbs::new(),
@@ -242,7 +256,11 @@ impl StudioApp {
             icon: None,
             game,
         };
-        app.rescan();
+        if background {
+            app.scan_async();
+        } else {
+            app.rescan();
+        }
         app
     }
 
@@ -263,12 +281,16 @@ impl StudioApp {
     /// Stop what plays.
     pub fn stop(&mut self) {
         self.speakers.stop();
+        self.loading_song = None;
         self.playing = None;
     }
 
     /// Draw one frame.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if self.poll_storage(&ctx) {
+            return;
+        }
         self.speakers.collect();
         if self.playing.is_some() && !self.speakers.is_playing() && self.frames > 2 {
             // It played to its end. (The mixer starts a sound at its next
@@ -280,7 +302,8 @@ impl StudioApp {
             self.say(said);
         }
         if close {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.request(crate::storage::Intent::Close);
+            ctx.request_repaint();
         }
 
         self.ear.at_start();
@@ -318,12 +341,16 @@ impl StudioApp {
         {
             // Keep the editor (including unsaved text) in memory. Do not
             // run its timers or Undo shortcuts until recovery succeeds.
+            let idle = !self.storage_busy();
             let retry = egui::CentralPanel::default().show(ui, |ui| {
                 ui.label(RichText::new(problem).color(theme::LOOK));
+                if idle && let Some(e) = &mut self.editor {
+                    e.rescue_draft(ui);
+                }
                 ui.button("Retry recovery").clicked()
             });
             if retry.inner {
-                self.rescan();
+                self.scan_async();
             }
         } else {
             self.shortcuts(&ctx);
@@ -337,6 +364,9 @@ impl StudioApp {
         }
         self.dialogs(&ctx);
 
+        if self.storage_busy() {
+            ctx.request_repaint_after(Duration::from_millis(10));
+        }
         self.frames += 1;
         self.smoke_test(&ctx);
         if self.playing.is_some()
@@ -440,6 +470,12 @@ impl StudioApp {
     fn status_line(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
+                if let Some(label) = self.storage.label() {
+                    ui.spinner();
+                    ui.label(label);
+                } else if self.editor.as_ref().is_some_and(|e| e.has_local_edits()) {
+                    ui.label("Unsaved changes");
+                }
                 if let Some(key) = self.playing.clone() {
                     let name = key.split_once(':').map_or(key.as_str(), |(_, n)| n);
                     if self.speakers.song_getting_ready() {
@@ -759,6 +795,7 @@ impl StudioApp {
     /// The settings to keep when the window closes.
     pub fn on_close(&mut self) {
         self.stop();
+        self.drain_storage();
         self.settings.save();
     }
 }

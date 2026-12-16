@@ -862,12 +862,103 @@ pub fn run(
     stroke: Option<u64>,
     prefix: &str,
 ) -> Result<Value, ToolError> {
+    run_inner(project, command, by, stroke, prefix, None)
+}
+
+/// Run a structural edit only on the document the caller saw. Note,
+/// track, layer and effect indexes can refer to different items after a
+/// concurrent insertion. Check again if the project retries the plan.
+pub fn run_document_edit(
+    project: &Project,
+    command: Command,
+    by: Who,
+    expected_text: &str,
+) -> Result<Value, ToolError> {
+    // Only commands routed through Runner::edit_doc honor this guard.
+    if !matches!(
+        command,
+        Command::SoundSet(_)
+            | Command::SoundRemove(_)
+            | Command::SoundAddLayer(_)
+            | Command::SoundRemoveLayer(_)
+            | Command::SoundMoveLayer(_)
+            | Command::SoundAddEffect(_)
+            | Command::SoundRemoveEffect(_)
+            | Command::SongSet(_)
+            | Command::SongRemove(_)
+            | Command::SongAddTrack(_)
+            | Command::SongRemoveTrack(_)
+            | Command::SongAddNote(_)
+            | Command::SongMoveNote(_)
+            | Command::SongResizeNote(_)
+            | Command::SongRemoveNote(_)
+            | Command::SongPlacePattern(_)
+            | Command::SongMovePattern(_)
+            | Command::SongRemovePattern(_)
+            | Command::SongSetLoop(_)
+    ) {
+        return Err(bad("", "do", "Expected a sound or song edit."));
+    }
+    run_inner(
+        project,
+        command,
+        by,
+        None,
+        "",
+        Some(Guard::Document(expected_text)),
+    )
+}
+
+enum Guard<'a> {
+    Document(&'a str),
+    Slider(&'a str, String),
+}
+
+impl Guard<'_> {
+    fn matches(&self, text: &str, format: duck_echo_core::Format) -> Result<bool, ToolError> {
+        match self {
+            Self::Document(old) => Ok(text == *old),
+            Self::Slider(old, path) => Ok(text == *old
+                || crate::edit::same_field(
+                    &parse_document(old, format)?,
+                    &parse_document(text, format)?,
+                    path,
+                )),
+        }
+    }
+}
+
+/// Rebase a Studio slider on independent edits, but stop if its field
+/// changed or the index may now refer to a different layer or effect.
+pub fn run_slider(
+    project: &Project,
+    command: Command,
+    by: Who,
+    stroke: u64,
+    expected_text: &str,
+) -> Result<Value, ToolError> {
+    let Command::SoundSet(ref args) = command else {
+        return Err(bad("", "do", "Expected a sound slider change."));
+    };
+    let guard = Guard::Slider(expected_text, args.path.clone());
+    run_inner(project, command, by, Some(stroke), "", Some(guard))
+}
+
+fn run_inner(
+    project: &Project,
+    command: Command,
+    by: Who,
+    stroke: Option<u64>,
+    prefix: &str,
+    guard: Option<Guard<'_>>,
+) -> Result<Value, ToolError> {
     project.recover()?;
     let r = Runner {
         project,
         by,
         stroke,
         prefix,
+        guard,
     };
     let done = match command {
         Command::FileNewSound(a) => r.new_file(&a.file, Kind::Recipe)?,
@@ -1179,6 +1270,7 @@ struct Runner<'a, 'r> {
     by: Who,
     stroke: Option<u64>,
     prefix: &'a str,
+    guard: Option<Guard<'a>>,
 }
 
 /// A problem with one argument.
@@ -1799,6 +1891,13 @@ impl Runner<'_, '_> {
                 let Some(text) = &texts[0] else {
                     return Err(self.not_found("file", &rel));
                 };
+                if !self.guard.as_ref().map_or(Ok(true), |g| g.matches(text, format))? {
+                    return Err(ToolError::issue(Issue::error(
+                        Code::Conflict,
+                        "file",
+                        format!("{rel} changed before this edit could be saved. Review the new version before editing again."),
+                    )));
+                }
                 if kind_of(text, format) != kind {
                     return Err(bad(
                         prefix,

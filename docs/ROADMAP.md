@@ -984,6 +984,23 @@ Done in Phase 2 step 10 (a person and an agent together):
   on NTFS, including the real Windows sharing tests. Follow up with
   controlled disk exhaustion and restart tests on a disposable volume.
 
+#### Stabilization stage 1, task 3 — performance and Studio responsiveness
+
+* [x] Measure direct storage calls and MCP requests on Linux, including
+  0, 1, 50 and 500 pending Redos, large songs and a delayed writer.
+* [x] Move interactive project operations to a bounded, ordered worker.
+  Preserve draft conflicts, pending Undo guards, final slider values,
+  interrupted recovery and deterministic audio.
+* [x] Group Unix directory syncs before commit, avoid redundant reads
+  and copies, index TOML positions and recover verified version 2 stages.
+  Read Task 2 journals and legacy History without migration.
+* [x] Exercise real Studio frames during a held project lock with live
+  mixing, a concurrent agent, continuous sliders and Home refreshes.
+* [ ] Run [native Windows 11 verification](PERFORMANCE.md) on the locked
+  full build. Profile long-tail delays, NTFS file sharing, OneDrive and
+  physical playback. Keep disk exhaustion and machine restart tests on
+  a disposable volume.
+
 Lessons for the next builder (step 10):
 
 * **Step numbers come back after an Undo.** The next new step takes the

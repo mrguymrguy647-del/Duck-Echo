@@ -6,6 +6,7 @@
 
 use std::time::Instant;
 
+use duck_echo_tools::{commands, history::Who, project::Project};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke};
 
 use crate::app::StudioApp;
@@ -36,7 +37,20 @@ impl StudioApp {
             self.warn("Your sounds folder cannot be read.".into());
             return;
         };
-        match SongView::open(root, rel) {
+        self.show_song(SongView::open(root, rel));
+    }
+
+    pub(crate) fn open_song_async(&mut self, rel: &str) {
+        let rel = rel.to_string();
+        self.submit(
+            "Opening song",
+            move |root| SongView::open(root, &rel),
+            Self::show_song,
+        );
+    }
+
+    fn show_song(&mut self, opened: Result<SongView, String>) {
+        match opened {
             Ok(view) => {
                 self.stop();
                 self.song_view = Some(view);
@@ -111,6 +125,78 @@ impl StudioApp {
         }
     }
 
+    pub(crate) fn refresh_song_async(&mut self) {
+        self.update_song(true, None);
+    }
+
+    /// Keep each edit together with its refresh in the ordered storage
+    /// queue. The UI retains its current timeline while that job runs.
+    fn update_song(&mut self, force: bool, edit: Option<(Edit, String)>) {
+        let Some(view) = &self.song_view else {
+            return;
+        };
+        // An invalid or missing file leaves its last good lanes visible.
+        // Their note indexes no longer describe the file on disk.
+        if edit.is_some() && (view.problem.is_some() || view.gone) {
+            self.warn("Fix or restore the song before editing the timeline.".into());
+            return;
+        }
+        let request = view.request();
+        let label = if edit.is_some() {
+            "Saving song"
+        } else {
+            "Reading song"
+        };
+        self.submit(
+            label,
+            move |root| {
+                let result = edit.map(|((name, args), said)| {
+                    commands::parse(name, &args, "")
+                        .and_then(|command| {
+                            commands::run_document_edit(
+                                &Project::new(root),
+                                command,
+                                Who::Person,
+                                &request.text,
+                            )
+                        })
+                        .map(|done| (said, done["revision"].as_str().map(str::to_owned)))
+                        .map_err(|e| e.to_string())
+                });
+                // If a competing edit won, reload the new version and show its notification.
+                let notify = result.as_ref().is_some_and(Result::is_err);
+                (result, request.read(root, force && !notify))
+            },
+            |app, (result, update)| {
+                match result {
+                    Some(Ok((message, revision))) => {
+                        app.say(message);
+                        app.bind_pending_undo(revision);
+                    }
+                    Some(Err(why)) => {
+                        app.storage.intent = None;
+                        app.warn(why);
+                    }
+                    None => {}
+                }
+                match update {
+                    Ok(update) => {
+                        if let Some(list) = &update.history {
+                            app.undo_title = list.steps.first().map(|s| s.title.clone());
+                            app.redo_title = list.undone.first().map(|s| s.title.clone());
+                        }
+                        if let (Some(view), Some(root)) = (&mut app.song_view, &app.root)
+                            && view.install(root, update)
+                        {
+                            app.song_heard_again();
+                        }
+                    }
+                    Err(why) => app.block_project(why),
+                }
+            },
+        );
+    }
+
     /// Let the person hear one note of track `t` (`what` is a note name
     /// or a kit piece), as it is added or moved. Skipped while the song
     /// plays: the change is heard in the song a moment later.
@@ -154,10 +240,7 @@ impl StudioApp {
         let Some(mut view) = self.song_view.take() else {
             return;
         };
-        let changed = match &self.root {
-            Some(root) => view.tick(root, Instant::now()),
-            None => false,
-        };
+        view.collect_checks();
         let head = self.play_head(&view);
         let playing_here = self.playing.as_deref() == Some(key_of(&view.rel).as_str());
         let mut back = false;
@@ -311,18 +394,16 @@ impl StudioApp {
             actions.push(Action::Run(edit, "Deleted the note.".into()));
         }
         self.song_view = Some(view);
-        if changed {
-            self.song_heard_again();
-        }
         for action in actions {
             match action {
                 Action::Heard => self.song_heard_again(),
                 Action::Hear(t, what) => self.hear_note(t, &what),
-                Action::Run((name, args), said) => {
-                    if self.run_command(name, args).is_some() {
-                        self.say(said);
+                Action::Run(edit, said) => {
+                    if self.storage.intent.is_some() {
+                        self.warn("Wait for the current action before editing the song.".into());
+                    } else {
+                        self.update_song(true, Some((edit, said)));
                     }
-                    self.song_after_edit();
                 }
             }
         }
@@ -333,7 +414,7 @@ impl StudioApp {
             self.stop();
         }
         if let Some(visit) = undo_visit {
-            self.undo_visit(&visit.revision);
+            self.request_undo_visit(&visit.revision);
         }
         if let Some(choice) = send_choice {
             let rel = self.song_view.as_ref().map(|v| v.rel.clone());
@@ -342,7 +423,14 @@ impl StudioApp {
             }
         }
         if back {
-            self.close_song();
+            self.request_home();
+        } else if !self.storage_busy()
+            && self
+                .song_view
+                .as_ref()
+                .is_some_and(|v| v.check_due(Instant::now()))
+        {
+            self.update_song(false, None);
         }
     }
 }
@@ -389,7 +477,7 @@ fn block_height(lane: &Lane, row: f32) -> f32 {
 /// [`Action`]s.
 fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Action> {
     let mut actions = Vec::new();
-    let Some((song, arrangement)) = view.loaded.clone() else {
+    let Some((song, arrangement)) = view.loaded.as_ref() else {
         return actions;
     };
     let file = view.rel.clone();
@@ -397,7 +485,7 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
     let beats = f64::from(arrangement.bars) * per_bar;
     let width_for_beats = (ui.available_width() - HEADER - 12.0).max(200.0);
     let beat_px = (width_for_beats / beats as f32).max(MIN_BEAT);
-    let lanes = view.lanes.clone();
+    let lanes = &view.lanes;
     let heights: Vec<(f32, f32)> = lanes.iter().map(|l| rows_of(l, view.zoom)).collect();
     let total: f32 = heights.iter().map(|(_, h)| h + 2.0).sum();
     let size = egui::vec2(HEADER + beat_px * beats as f32 + 8.0, RULER + total + 8.0);
@@ -521,7 +609,7 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
                 .selected_text(&chosen)
                 .width(110.0)
                 .show_ui(ui, |ui| {
-                    for name in song_edit::instruments(&song) {
+                    for name in song_edit::instruments(song) {
                         ui.selectable_value(&mut chosen, name.clone(), &name);
                     }
                 })
@@ -544,7 +632,7 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
                     .on_hover_text(format!("Silence {}", lane.name))
                     .clicked()
                 {
-                    view.toggle_mute(t);
+                    SongView::toggle_track(&mut view.muted, t);
                     actions.push(Action::Heard);
                 }
                 let solo = view.solo.contains(&t);
@@ -553,7 +641,7 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
                     .on_hover_text(format!("Hear only {}", lane.name))
                     .clicked()
                 {
-                    view.toggle_solo(t);
+                    SongView::toggle_track(&mut view.solo, t);
                     actions.push(Action::Heard);
                 }
             });
@@ -605,9 +693,9 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
         {
             let beat = song_edit::snap(beat_at(at.x), view.snap).min(beats - view.snap.max(0.25));
             let row = row_at(at.y).clamp(0, lane.rows as i32 - 1);
-            if let Some(edit) = song_edit::add_note(&file, &song, lane, beat, row) {
+            if let Some(edit) = song_edit::add_note(&file, song, lane, beat, row) {
                 let what = lane.note_at(row).unwrap_or_default();
-                let (bar, in_bar) = song_edit::bar_and_beat(&song, beat);
+                let (bar, in_bar) = song_edit::bar_and_beat(song, beat);
                 actions.push(Action::Run(
                     edit,
                     format!(
@@ -636,7 +724,7 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
             ui.menu_button(format!("Place a pattern at bar {bar}"), |ui| {
                 for name in song.patterns.keys() {
                     if ui.button(name).clicked() {
-                        if let Some(edit) = song_edit::place_pattern(&file, &song, t, name, bar) {
+                        if let Some(edit) = song_edit::place_pattern(&file, song, t, name, bar) {
                             actions.push(Action::Run(
                                 edit,
                                 format!("Placed {name} on {} at bar {bar}.", lane.name),
@@ -718,7 +806,7 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
             }
             if response.drag_stopped()
                 && let Some(d) = view.clip_drag.take()
-                && let Some(edit) = song_edit::move_clip(&file, &song, t, &d.clip, d.to_bar)
+                && let Some(edit) = song_edit::move_clip(&file, song, t, &d.clip, d.to_bar)
             {
                 actions.push(Action::Run(
                     edit,
@@ -730,7 +818,7 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
             }
             response.context_menu(|ui| {
                 if ui.button("Take this clip off").clicked() {
-                    if let Some(edit) = song_edit::remove_clip(&file, &song, t, clip) {
+                    if let Some(edit) = song_edit::remove_clip(&file, song, t, clip) {
                         actions.push(Action::Run(
                             edit,
                             format!(
@@ -903,7 +991,7 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
                 if d.stretch {
                     if d.new_length != d.length
                         && let Some(edit) =
-                            song_edit::resize_note(&file, &song, t, index, d.new_length)
+                            song_edit::resize_note(&file, song, t, index, d.new_length)
                     {
                         actions.push(Action::Run(
                             edit,
@@ -920,9 +1008,9 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
                         .flatten();
                     let semitones = if lane.kit { 0 } else { d.rows };
                     if let Some(edit) =
-                        song_edit::move_note(&file, &song, t, index, d.new_beat, semitones, piece)
+                        song_edit::move_note(&file, song, t, index, d.new_beat, semitones, piece)
                     {
-                        let (bar, in_bar) = song_edit::bar_and_beat(&song, d.new_beat);
+                        let (bar, in_bar) = song_edit::bar_and_beat(song, d.new_beat);
                         actions.push(Action::Run(
                             edit,
                             format!(
@@ -936,7 +1024,7 @@ fn lanes(ui: &mut egui::Ui, view: &mut SongView, head: Option<f64>) -> Vec<Actio
             }
             response.context_menu(|ui| {
                 if ui.button("Delete note").clicked() {
-                    if let Some(edit) = song_edit::remove_note(&file, &song, t, index) {
+                    if let Some(edit) = song_edit::remove_note(&file, song, t, index) {
                         actions.push(Action::Run(
                             edit,
                             format!("Deleted {} from {}.", block.label, lane.name),
@@ -981,4 +1069,61 @@ pub fn note_name(track: &str, block: &Block) -> String {
         block.bar,
         shown_beat(block.beat_in_bar)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AppMenu, settings::Settings};
+
+    #[test]
+    fn undo_requested_during_a_song_save_cannot_undo_an_intervening_agent_edit() {
+        let dir = std::env::temp_dir().join(format!("duck-echo-song-undo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rel = "song.toml";
+        std::fs::write(
+            dir.join(rel),
+            r#"version = 0
+tempo = 300
+beats_per_bar = 1
+[[tracks]]
+name = "lead"
+instrument = "piano"
+notes = [{ beat = 0, note = "E5" }]
+"#,
+        )
+        .unwrap();
+        let settings = Settings {
+            project_folder: Some(dir.clone()),
+            check_for_updates: false,
+            ..Settings::default()
+        };
+        let mut app = StudioApp::new(settings, AppMenu::none());
+        app.open_song(rel);
+        let edit = song_edit::set_volume(rel, 0, 0.5);
+        app.update_song(true, Some((edit, "Saved volume".into())));
+        app.undo();
+        // Use the ordered queue to place the agent write precisely
+        // between the person's commit and the delayed Undo.
+        assert!(app.submit(
+            "Agent changing tempo",
+            move |root| {
+                let args = serde_json::json!({"file":rel,"path":"tempo","value":240});
+                let cmd = commands::parse("song_set", &args, "").unwrap();
+                commands::run(&Project::new(root), cmd, Who::Agent, None, "")
+            },
+            |_, result| {
+                result.unwrap();
+            },
+        ));
+        app.drain_storage();
+        assert!(app.note_is_problem, "{:?}", app.note);
+        let view = app.song_view.as_ref().unwrap();
+        let (song, _) = view.loaded.as_ref().unwrap();
+        assert_eq!(song.tempo, 240.0);
+        assert_eq!(song.tracks[0].volume, 0.5);
+        assert_eq!(view.history[0].by, Who::Agent);
+        assert_eq!(view.history[1].by, Who::Person);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
