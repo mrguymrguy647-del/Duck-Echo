@@ -236,6 +236,9 @@ impl Library {
             .ok_or_else(disabled)?;
         registry::regular(&path, HOME, true).map_err(|_| disabled())?;
         let home = path.canonicalize().map_err(|_| disabled())?;
+        if crate::models::reference::overlaps_home(&home) {
+            return Err(disabled());
+        }
         check_separate(&home, root.dir())?;
         if let Some(f) = root.duck_forge() {
             check_separate(&home, f.dir())?;

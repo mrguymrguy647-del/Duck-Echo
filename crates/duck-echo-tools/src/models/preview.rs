@@ -68,12 +68,25 @@ pub(super) fn crashed() -> Value {
 // Child is held until exit even on deadline, pipe failure or thread setup error.
 struct Process {
     child: Child,
+    group: bool,
     #[cfg(windows)]
     _job: duck_echo_ear::WindowsJob,
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
+        if self.group {
+            #[cfg(unix)]
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{}", self.child.id())])
+                .env_clear()
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            #[cfg(windows)]
+            self._job.stop_all();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -99,6 +112,16 @@ impl Process {
             }
         }
         let mut command = Command::new(&python);
+        let group = runtime.python == "DUCK_ECHO_CLONE_PYTHON";
+        if group {
+            // Verify the deployment before enabling any site packages or .pth hooks.
+            command.arg("-S");
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                command.process_group(0);
+            }
+        }
         command
             .current_dir(dir)
             .env_clear()
@@ -121,6 +144,7 @@ impl Process {
         let child = command.spawn().map_err(|_| runtime_error())?;
         let process = Self {
             child,
+            group,
             #[cfg(windows)]
             _job: job,
         };
@@ -201,6 +225,17 @@ pub(super) fn supervise<T: Send>(
     budget: &Budget,
     exchange: impl FnOnce(ChildStdin, ChildStdout) -> Result<T> + Send,
 ) -> Result<(u32, T)> {
+    supervise_while(home, projects, runtime, budget, || Ok(()), exchange)
+}
+
+pub(super) fn supervise_while<T: Send>(
+    home: &Path,
+    projects: &[PathBuf],
+    runtime: &Runtime,
+    budget: &Budget,
+    mut active: impl FnMut() -> Result<()>,
+    exchange: impl FnOnce(ChildStdin, ChildStdout) -> Result<T> + Send,
+) -> Result<(u32, T)> {
     let mut process = Process::start(home, projects, runtime)?;
     let pid = process.child.id();
     let input = process.child.stdin.take().expect("piped");
@@ -211,7 +246,7 @@ pub(super) fn supervise<T: Send>(
             .spawn_scoped(scope, || exchange(input, output))
             .map_err(|_| (runtime.unavailable)())?;
         loop {
-            if let Err(err) = budget.check() {
+            if let Err(err) = budget.check().and_then(|_| active()) {
                 drop(process);
                 return Err(err);
             }
@@ -223,6 +258,7 @@ pub(super) fn supervise<T: Send>(
         let received = io.join().map_err(|_| crashed())??;
         loop {
             budget.check()?;
+            active()?;
             if let Some(exit) = process.child.try_wait().map_err(|_| crashed())? {
                 return if exit.success() {
                     Ok(received)

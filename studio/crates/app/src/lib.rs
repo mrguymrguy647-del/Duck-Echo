@@ -16,6 +16,7 @@ pub mod editor;
 pub mod home;
 pub mod library;
 pub mod opening;
+mod reference;
 pub mod send;
 pub mod settings;
 pub mod song_edit;

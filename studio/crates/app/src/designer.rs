@@ -33,7 +33,7 @@ pub(crate) struct Designer {
     latest: Value,
     package: String,
     checked: Option<String>,
-    note: String,
+    pub(crate) note: String,
     resources: Value,
     command: Option<Value>,
     device: Option<tinyaudio::OutputDevice>,
@@ -61,11 +61,11 @@ impl Designer {
         self.device = None;
     }
 
-    fn play(&mut self, samples: Vec<f32>) {
+    pub(crate) fn play(&mut self, samples: Vec<f32>, sample_rate: usize) {
         self.stop();
         let mut pos = 0;
         let params = tinyaudio::OutputDeviceParameters {
-            sample_rate: 24000,
+            sample_rate,
             channels_count: 2,
             channel_sample_count: crate::speaker::block_frames(),
         };
@@ -596,7 +596,7 @@ impl StudioApp {
                 "Reading preview…",
                 move |root| voice::playback(root, &source),
                 |app, reply| match reply {
-                    Ok(samples) => app.designer.play(samples),
+                    Ok(samples) => app.designer.play(samples, 24000),
                     Err(e) => app.designer.reply("play", e),
                 },
             );

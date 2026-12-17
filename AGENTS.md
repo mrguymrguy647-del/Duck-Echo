@@ -116,7 +116,9 @@ before changing anything. The rules:
   does not yet is left out and listed under Deferred in `docs/RECIPE_SPEC.md`.
 - `Voice::process` stays free of allocation and locks.
 - Keep dependencies few; justify each new one in `docs/ARCHITECTURE.md`.
-- Never make voice cloning or anything that imitates a real person.
+- Voice cloning is an optional local feature. Follow
+  `docs/reference-voice.md` for private enrollment, use and revocation.
+  Keep personal source recordings out of projects, exports and review packs.
 - Add behaviour in `crates/duck-echo-tools`, which the CLI and the MCP
   server share, not in one front end only.
 - Every example and preset render is pinned by a fingerprint

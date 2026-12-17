@@ -612,6 +612,15 @@ impl StudioApp {
                         self.designer.open = true;
                         self.read_voice();
                     }
+                    if self.game.is_none()
+                        && ui
+                            .add_enabled(!self.storage_busy(), egui::Button::new("Reference voice"))
+                            .clicked()
+                    {
+                        self.stop();
+                        self.reference.open = true;
+                        self.reference_command(serde_json::json!({"action":"list"}));
+                    }
                     let mut check_sounds = false;
                     let mut check_mix = false;
                     ui.menu_button("Check", |ui| {

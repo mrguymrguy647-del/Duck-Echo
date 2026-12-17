@@ -19,8 +19,9 @@ Avoid shared accounts, network drives, symlinks and cloud sync.
 The library works without model assets. For generation use the
 [verified speech setup](speech-preview.md#separate-setup), with the two
 exact model hashes and the trusted CPU environment. Close competing
-workers first. Use original synthetic voices only. Never supply a
-recording, request an imitation, or put private lines in public notes.
+workers first. The 5.6C designer makes original synthetic voices.
+For recordings use [reference voices](reference-voice.md) separately.
+Keep private lines out of public notes.
 The description and name travel with the export. Local audition WAVs,
 performance receipts, shell history and project history can reveal text.
 

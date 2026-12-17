@@ -83,6 +83,7 @@ impl AppMenu {
 
 /// The app.
 pub struct StudioApp {
+    pub(crate) reference: crate::reference::Panel,
     pub(crate) designer: crate::designer::Designer,
     pub(crate) storage: crate::storage::Storage,
     /// The settings, saved whenever they change.
@@ -222,6 +223,7 @@ impl StudioApp {
         };
         let mut app = StudioApp {
             storage: crate::storage::Storage::new(),
+            reference: Default::default(),
             designer: Default::default(),
             settings,
             project,
@@ -360,7 +362,9 @@ impl StudioApp {
             }
         } else {
             self.shortcuts(&ctx);
-            if self.designer.open {
+            if self.reference.open {
+                egui::CentralPanel::default().show(ui, |ui| self.reference_panel(ui));
+            } else if self.designer.open {
                 egui::CentralPanel::default().show(ui, |ui| self.designer_panel(ui));
             } else if self.editor.is_some() {
                 egui::CentralPanel::default().show(ui, |ui| self.editor_screen(ui));

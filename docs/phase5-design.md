@@ -3,7 +3,10 @@
 The original formant proposal remains a possible extension of the math
 synthesizer. The expanded goal also includes optional offline speech and
 singing. Keep generation out of playback, rendering and project loading.
-No cloning, reference recordings of people or imitation of real people.
+5.0 uses no recordings. The optional [5.6D reference voice
+path](reference-voice.md) has independent permissions and storage.
+Direction cues request delivery without guaranteeing it. Keep provider and listening
+evidence separate, and retain the original synthetic controls.
 5.0 proves orchestration with a **test-only** Rust provider. It produces
 a digest, never a voice. No account, network, installer, Python or GPU.
 

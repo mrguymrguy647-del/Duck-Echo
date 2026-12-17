@@ -35,8 +35,10 @@ pub struct Server {
 impl Server {
     /// A server for `root`.
     pub fn new(root: Root) -> Self {
-        let models = (Session::configured() || duck_echo_tools::models::voice::configured())
-            .then(|| Session::new(root.dir(), root.duck_forge().map(|f| f.dir())));
+        let models = (Session::configured()
+            || duck_echo_tools::models::voice::configured()
+            || duck_echo_tools::models::reference::configured())
+        .then(|| Session::new(root.dir(), root.duck_forge().map(|f| f.dir())));
         Self { root, models }
     }
 

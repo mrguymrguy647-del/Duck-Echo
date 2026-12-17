@@ -1,6 +1,7 @@
 //! Offline model management for host processes, never the audio thread.
 //! See docs/phase5-design.md for the trust boundary and session lifetime.
 mod preview;
+pub mod reference;
 mod registry;
 mod review;
 mod song;
@@ -160,7 +161,11 @@ impl Session {
                 out["stage"] = song::stage(n).into();
                 out["completed_phrases"] = n.saturating_sub(3).min(6).into();
             }
-            if job.info.get("line_count").is_some() {
+            if job.info["reference"] == true {
+                let phase = job.completed.load(Ordering::Relaxed);
+                out["stage"] = reference::client::stage(phase).into();
+                out["completed_lines"] = phase.saturating_sub(3).into();
+            } else if job.info.get("line_count").is_some() {
                 out["completed_lines"] = job.completed.load(Ordering::Relaxed).into();
             }
         } else if let Some(w) = &self.active {

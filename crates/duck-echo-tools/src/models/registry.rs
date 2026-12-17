@@ -32,7 +32,7 @@ pub(super) fn home(project: &Path, forge: Option<&Path>) -> Result<PathBuf> {
         .filter(|p| p.is_absolute())
         .ok_or_else(missing)?;
     let dir = dir.canonicalize().map_err(|_| missing())?;
-    if !dir.is_dir() {
+    if !dir.is_dir() || super::reference::overlaps_home(&dir) {
         return Err(missing());
     }
     for boundary in std::iter::once(project).chain(forge) {

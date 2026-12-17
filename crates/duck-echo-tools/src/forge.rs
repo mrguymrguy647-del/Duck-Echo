@@ -71,6 +71,9 @@ impl DuckForge {
         let dir = dir
             .canonicalize()
             .map_err(|e| format!("cannot use {} as the Duck Forge folder: {e}", dir.display()))?;
+        if crate::models::reference::overlaps_home(&dir) {
+            return Err("The Duck Forge root overlaps private reference storage.".into());
+        }
         let manifest = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
         let named = manifest
             .lines()

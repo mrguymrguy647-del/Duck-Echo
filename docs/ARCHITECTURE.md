@@ -513,8 +513,65 @@ Internally this is the existing pitch curve driving a glottal pulse train
 through three or four sweeping bandpass filters, so it reuses `Sweep`,
 `Biquad` and the envelope. Gibberish and robot voices are sequences of vowel
 targets with pitch curves; invented natural voices later add consonant
-bursts (short noise layers, which already exist). No recorded voices are
-ever used, so there is nothing to clone.
+bursts (short noise layers, which already exist). This synthesis path uses no recordings.
+
+### Private reference voices (5.6D)
+
+The [operator guide and API](reference-voice.md) describe a separate
+capability inside `duck-echo-tools::models::reference`. Synthetic v1
+profiles and project schemas are unchanged. No recipe, scene, library
+package, project journal or Undo record contains a recording, embedding,
+transcript or reference link. Private WAVs and receipts never enter the
+agent's project. The host must separately deny filesystem and shell access.
+This separation assumes trusted local administration and local storage.
+
+* `mod.rs` validates bounded operator commands and private paths. Studio
+  reviews PCM before saving and binds consent to its canonical digest.
+  The optional operator example uses a dedicated host flag. Project
+  identity hashes the canonical directory and filesystem identity
+  (device and inode on Unix, creation timestamp on Windows). Moving or
+  replacing a project may break a grant. Preserve separate project
+  directories and revoke before reusing a path. Filesystem identity is
+  not an authentication credential.
+* `store.rs` supports up to 256 voice entries, 32 project and use grants
+  per voice and a bounded directory scan. The profile digest covers the
+  transcript and recording digest. It detects accidental damage. A local
+  attacker with write access could forge it. A grant change advances the
+  revision for all clients. The fixed ID is random and never reassigned.
+* An OS file lock serializes permission changes and final publication.
+  The recording is written before atomic activation. Only a complete
+  active record without a revocation marker is usable. A synced tombstone
+  precedes cleanup and survives retry. The renderer holds a separate model
+  lease. It periodically checks authorization, stages a complete batch in
+  private storage, verifies the exact record, source and grant again under
+  the publication lock, checks cancellation, then renames once. If revoke
+  wins the lock, publication fails. A take published first survives.
+  File data is flushed and Unix directory operations are synced. Windows
+  power-loss behavior still requires target testing. A failed final sync
+  can leave a complete published directory. Check privately before retrying.
+* `client.rs` parses scoped requests only. CLI waits for the shared session
+  job. MCP polls it, with no enrollment, grant, path, transcript text or
+  device inputs. Studio submits work to the bounded storage queue, observes
+  progress and can cancel without waiting on I/O. The raw recording is
+  accessible only to the local operator and trusted inference process.
+  Playback receives decoded samples and a sample rate before opening the
+  device. The callback only copies existing samples and advances a cursor.
+* `worker.rs` uses the existing isolated model supervisor, a 300 second
+  deadline, a private pipe and strictly bounded headers, PCM and receipts.
+  The Linux worker has parent-death protection and a separate process group.
+  Windows assigns a kill-on-close job before the input handshake. Only
+  numeric metrics and allowlisted metadata leave the adapter. Native stdout
+  and stderr are suppressed. There are no new Cargo dependencies.
+* The optional Python inference environment exists because VoxCPM2 ships
+  a Python/Torch implementation. The operator separately fetches a reviewed
+  commit and seals all loader inputs. The adapter starts with `-I -B -S`,
+  checks available memory, model and environment inventory, then enables
+  the sealed site-packages without processing startup hooks. It loads
+  locally, refuses device substitution and uses one model for up to six
+  lines and 60 seconds combined. Python socket auditing and offline flags
+  supplement OS network restrictions. A batch's seed aids comparison
+  without promising neural bit identity across devices. Deterministic
+  sound and song rendering never use this path.
 
 ### Sample layers (later)
 

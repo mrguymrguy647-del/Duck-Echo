@@ -94,6 +94,12 @@ impl Root {
         if !dir.is_dir() {
             return Err(format!("root {} is not a directory", dir.display()));
         }
+        if crate::models::reference::overlaps_home(&dir) {
+            return Err(
+                "The project overlaps the private reference voice store. Choose separate folders."
+                    .into(),
+            );
+        }
         Ok(Self {
             dir,
             duck_forge: None,

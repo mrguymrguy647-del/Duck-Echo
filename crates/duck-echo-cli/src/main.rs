@@ -45,6 +45,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Direct a locally approved reference voice. Scoped agent JSON on stdin.
+    Reference {
+        #[command(flatten)]
+        project: ProjectArgs,
+    },
     /// Design, save, recall and direct synthetic voices. Pass JSON or - for stdin.
     Voice {
         request: String,
@@ -628,6 +633,25 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     match cli.command {
+        Command::Reference { project } => {
+            use std::io::Read;
+            let mut input = Vec::new();
+            if std::io::stdin().take(8193).read_to_end(&mut input).is_err() {
+                input.clear();
+            }
+            let reply = match open_root(&project) {
+                Ok(root) => duck_echo_tools::models::reference::execute(&root, &input, None),
+                Err(_) => {
+                    serde_json::json!({"ok":false,"errors":[{"code":"project_unavailable","path":"root","suggestion":"Check project access, recovery and private directory separation."}]})
+                }
+            };
+            println!("{reply}");
+            if reply["ok"] == true {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
         Command::Voice { request, project } => voice(request, &project),
         Command::Model { action } => model(action),
         Command::Validate { recipe, json } => validate(&recipe, json),

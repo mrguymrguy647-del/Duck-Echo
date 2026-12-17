@@ -25,7 +25,7 @@ cargo run -p duck-echo-cli -- schema > schema/recipe.schema.json
 | 2 | Duck Echo Studio: an app for people, with no terminal | done |
 | 3 | Link with Duck Forge, the game engine | done (Duck Forge's part on its branch `claude/phase3-studio-sounds`) |
 | 4 | Duck Ear: listening models | |
-| 5 | Synthetic voices and optional offline speech and singing | 5.6C Voice Designer tested on Linux CPU, listening and Windows checks open |
+| 5 | Synthetic voices and optional offline speech and singing | 5.6D private reference voices integrated, VoxCPM2 and listening review open |
 | Later | Sample layers, video editor link | |
 
 Where the unfinished Phase 0 tasks went:
@@ -1803,6 +1803,32 @@ acting separate.
 - [ ] Verify Windows 11, native audio playback, restart and transfer on
   the intended PC. Keep optional CPU inference and local rights limits.
 
+### 5.6D Private reference voices [integrated, provider validation open]
+
+- [x] Retain the 5.6C designer and its exports. Keep Kokoro and the historical
+  station D and horror C results in perspective. No confirmed 5.6B winner.
+- [x] Separate local enrollment, review, playback, approval and revocation
+  from scoped Studio, CLI and MCP requests. Require a project, purpose
+  and current pin. Allow agent access only by explicit grant.
+- [x] Add offline asset sealing, runtime inventory, one bounded VoxCPM2
+  worker, progress, cancellation, private receipts and fail-closed errors.
+- [x] Exercise interrupted operations, CLI and MCP parity, multiple projects,
+  stale pins, revocation during generation and the Studio controls on Linux.
+- [x] Supply a fixed-text, loudness-matched blind audition with separate
+  scores for naturalness, identity, emotion and intelligibility. The Linux
+  ZipVoice feasibility study is supplementary. Its edited contours cannot
+  establish provider acting.
+- [ ] Independently verify an immutable OpenBMB snapshot, seal the Windows
+  installation and test the real worker offline on the intended RTX 4070.
+  Measure cold and subsequent lines, memory, cancellation and restart.
+- [ ] Have the owner hear the same words, neutral and both directions.
+  Check letter L, voice consistency, leaked instructions, missing or invented
+  words and reference leakage. Compare assistance only with an exact supplied
+  transcript. Retain the default pending a decision. If identity holds and
+  delivery falls short, evaluate acted speech-to-speech separately.
+
+[Operator guide and audition protocol](reference-voice.md)
+
 ### Historical proposal | Voices from math only
 
 This earlier proposal remains an option for synthetic voices. It no
@@ -1822,8 +1848,7 @@ relying on it, and never ask it whether a voice sounds like a person.
 
 * Formant synthesis (see "Voice (roadmap Phase 5)" in `ARCHITECTURE.md`):
   gibberish and robot voices first, invented natural voices later.
-* **Never copy a real person's voice**: no cloning, no recordings of
-  people as a source, no "sounds like" a named person.
+* The original math-only proposal used no speaker recordings.
 * Accept for the first step: a recipe makes a short gibberish phrase with
   vowels an analysis can tell apart; every render deterministic.
 

@@ -163,6 +163,23 @@ fn tool(
 pub fn definitions(models: bool) -> Vec<Value> {
     let mut list = original_definitions();
     list.extend(commands::TABLE.iter().map(command_definition));
+    if duck_echo_tools::models::reference::configured() {
+        let mut reference=tool("reference","Reference voice",
+            "List voices approved locally for this project. Get by exact pin. Speak with pin, purpose and one to six English lines, 480 characters total. Neutral has no cue. Use transcript_assisted only if available. Poll status or cancel by job number. The opaque take identifies private generated audio for local playback. Existing takes survive revocation.",
+            json!({
+                "action":{"type":"string","enum":["list","get","speak","status","cancel"]},
+                "pin":{"type":"object","additionalProperties":false,"required":["id","revision"],"properties":{
+                    "id":{"type":"string","pattern":"^[0-9a-f]{32}$"},"revision":{"type":"integer","minimum":1}}},
+                "purpose":{"type":"string","enum":["audition","game_preview","video_preview"]},
+                "lines":{"type":"array","minItems":1,"maxItems":6,"items":{
+                    "type":"object","additionalProperties":false,"required":["text","direction"],"properties":{
+                        "text":{"type":"string","minLength":1,"maxLength":240},
+                        "direction":{"type":"string","enum":["neutral","restrained","triumphant","calm","urgent","amused"]}}}},
+                "transcript_assisted":{"type":"boolean"},"job":{"type":"integer","minimum":1}
+            }),&["action"],false);
+        reference["annotations"]["idempotentHint"] = false.into();
+        list.push(reference);
+    }
     if duck_echo_tools::models::voice::configured() {
         let pin = json!({"type":"object","description":"Exact id, revision and sha256 returned together by list or save."});
         let mut voice=tool("voice","Voice Designer",
@@ -726,6 +743,14 @@ pub fn call(
     name: &str,
     args: &Value,
 ) -> Option<Outcome> {
+    if name == "reference" && duck_echo_tools::models::reference::configured() {
+        let value = models?.reference(root, args);
+        return Some(Outcome {
+            is_error: value["ok"] != true,
+            value,
+            images: Vec::new(),
+        });
+    }
     if name == "voice" && duck_echo_tools::models::voice::configured() {
         let value = models?.voice(root, Who::Agent, args);
         return Some(Outcome {
